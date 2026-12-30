@@ -173,6 +173,18 @@ REGIONS = {
     }.items()
     for pref in prefs.split()
 }
+VENUE_PREFECTURE = {  # venue code: prefecture, spelled as in the entries
+    code: pref
+    for pref, codes in {
+        "北海道": "11", "青森": "12", "福島": "13", "新潟": "21", "群馬": "22", "茨城": "23",
+        "栃木": "24", "埼玉": "25 26", "東京": "27 28", "千葉": "31 32", "神奈川": "34 35 36",
+        "静岡": "37 38", "愛知": "42 45", "岐阜": "43 44", "富山": "46", "三重": "47 48",
+        "福井": "51", "奈良": "53", "京都": "54", "和歌山": "55", "大阪": "56", "岡山": "61",
+        "広島": "62", "山口": "63", "香川": "71", "徳島": "73", "高知": "74", "愛媛": "75",
+        "福岡": "81 83", "佐賀": "84", "長崎": "85", "大分": "86", "熊本": "87",
+    }.items()
+    for code in codes.split()
+}  # fmt: skip
 # A lone chaser joins a line from the same side of the country.
 SIDES = {
     "北日本": "東", "関東": "東", "南関東": "東",
