@@ -103,7 +103,7 @@
     設計は [docs/superpowers/specs/2026-11-01-keirin-research-design.md](docs/superpowers/specs/2026-11-01-keirin-research-design.md)、計画は [docs/superpowers/plans/2026-11-01-keirin-research.md](docs/superpowers/plans/2026-11-01-keirin-research.md)。
     - 広く知られている法則を自分たちのデータで確かめてから登録し、判断がつかないものは候補として保留する（オーナー決定）。封印期間は設けず、登録のあとのデータで確かめ直す（オーナー決定）。
     - 個人差は「あるかどうか」だけを登録し、選手の名前は出さない（オーナー決定）。観察記録はレースを特定できるので keirin-data の `observations.md` に置く（オーナー決定）。
-    - 検証のスクリプトはこのリポジトリの `research.py`（`keirin line-linkage`、`keirin car-order`）。ラインの連動は確認済み（LAW-001）、1番車の位置の有利は保留。
+    - 検証のスクリプトはこのリポジトリの `research.py`（`keirin line-linkage`、`keirin car-order`）。ラインの連動は確認済み（LAW-001）、1番車の位置の有利は否定（LAW-014、2026-12-31）。
 
 ## 構成
 
@@ -427,7 +427,8 @@ infra/blog-repo/    ブログリポジトリ（keirin-blog）に置くファイ�
 - [x] 公開版マルチビューを組織のプロフィール（.github の profile/README.md）に載せた（2026-10-22、keirin-platform/.github#2）。同日、非公開にしたので外した（#3）。MIT ライセンスの記載は残した
 - [x] keirin-research v1（2026-11-01。オーナーの要望 11.）。知識 53件、候補 35件、スキル5つ。評価（T1〜T8）はまだ回していない（API キーが要るため。オーナー判断で後回し）
 - [x] 1番車の効果（CAND-031）の確かめ直し（2026-12-31。[docs/car1.md](docs/car1.md)）。結果は決定ログ
-- [ ] keirin-research への登録（1番車の位置の有利の否定。オーナーが下書きを承認してから）
+- [x] keirin-research への登録（2026-12-31、オーナーが下書きを承認。keirin-research#7）: LAW-014（1番車だからといって勝ちやすくはない）。CAND-031 を外し、MECH-003 に1番車には地元の選手が多いことを足した
+- [ ] 2025年4月に1番車の有利が消えた理由を調べる（規則や運用の変更の資料が見つかったら、またはオーナーに心当たりがあれば。docs/car1.md）
 - [ ] 検討: 予想の前受けの見込み（`predict.front_rider`）を、S の回数と車番を合わせた確率にする（1番車の選手が S を取る割合は約6割、2・3番車は約13%。docs/car1.md）
 - [ ] keirin-research: 残りの候補を確かめ直す（遡りは 2026-12-14 に完了。雨・風は 2026-12-31 に済んだ）
 - [ ] keirin-research: ラインの連動（LAW-001）を、位置の効果を入れたモデルとも比べる（ライン関係の候補は 2026-11-17 に確かめた。全期間の連動は +0.508 組／レースで、登録時と同じ）
