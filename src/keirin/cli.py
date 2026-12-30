@@ -25,6 +25,7 @@ from keirin import (
     rating,
     research,
     storage,
+    weather,
     youtube,
 )
 from keirin.client import KeirinApiError, KeirinClient
@@ -283,6 +284,16 @@ def cmd_front_start(args: argparse.Namespace) -> int:
         "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
         "model": {"fitted_on": [str(model.first_day), str(model.last_day)], "races": model.races},
         **research.front_start_summary(races, n_boot=args.boot),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_weather(args: argparse.Namespace) -> int:
+    starts = weather.load_starts(args.data_dir, args.date, args.to + timedelta(days=1))
+    result = {
+        "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
+        **weather.weather_summary(starts, n_boot=args.boot),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -569,6 +580,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_car_order)
+
+    p = sub.add_parser(
+        "weather", help="rain and strong wind: riders and races (keirin-research, JSON)"
+    )
+    p.add_argument("--date", type=date.fromisoformat, required=True, help="first day")
+    p.add_argument("--to", type=date.fromisoformat, required=True, help="last day (inclusive)")
+    p.add_argument("--boot", type=int, default=2000, help="shuffles and bootstrap resamples")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_weather)
 
     p = sub.add_parser("estimate-deltas", help="estimate tier deltas from a class change")
     p.add_argument("--boundary", type=date.fromisoformat, required=True, help="e.g. 2026-07-01")
