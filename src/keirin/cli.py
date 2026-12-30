@@ -17,6 +17,7 @@ import httpx
 
 from keirin import (
     analysis,
+    car1,
     github_commit,
     hatena,
     lines,
@@ -294,6 +295,16 @@ def cmd_weather(args: argparse.Namespace) -> int:
     result = {
         "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
         **weather.weather_summary(starts, n_boot=args.boot),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_car1(args: argparse.Namespace) -> int:
+    races = car1.load_races(args.data_dir, args.date, args.to + timedelta(days=1))
+    result = {
+        "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
+        **car1.car1_summary(races, n_boot=args.boot),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -580,6 +591,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_car_order)
+
+    p = sub.add_parser(
+        "car1", help="is car 1 worth anything with the card held the same (keirin-research, JSON)"
+    )
+    p.add_argument("--date", type=date.fromisoformat, required=True, help="first day")
+    p.add_argument("--to", type=date.fromisoformat, required=True, help="last day (inclusive)")
+    p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_car1)
 
     p = sub.add_parser(
         "weather", help="rain and strong wind: riders and races (keirin-research, JSON)"
