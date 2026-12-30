@@ -35,7 +35,7 @@ WIDTH = 9  # riders per race in the arrays
 WITHIN_MIN = 5  # starts from car 1 and from other cars, for the same-rider comparison
 LEVELS = ("raw", "score", "card", "lines")
 RIDGE = 1e-6  # keeps columns that are constant in a subset finite
-CHUNK = 100  # resamples evaluated at once
+CHUNK = 500  # resamples evaluated at once
 
 
 @dataclass(frozen=True)
@@ -207,10 +207,10 @@ class TopModel:
         p = _sigmoid(self.x @ beta)
         return self.x * (self.y - p)[:, None], (self.x * np.sqrt(p * (1 - p))[:, None])[:, None]
 
-    def effect(self, betas: np.ndarray, weights: np.ndarray) -> np.ndarray:
-        base = betas[:, :-1] @ self.x[:, :-1].T
-        change = _sigmoid(base + betas[:, -1:]) - _sigmoid(base)
-        return (weights * change).sum(axis=1) / weights.sum(axis=1)
+    def changes(self, beta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The win rate gained in each race with the car-1 term on, and which races count."""
+        base = self.x[:, :-1] @ beta[:-1]
+        return _sigmoid(base + beta[-1]) - _sigmoid(base), np.ones(self.races)
 
     def expected(self, beta: np.ndarray) -> np.ndarray:
         return _sigmoid(self.x @ beta)
@@ -241,18 +241,16 @@ class FieldModel:
         centred = self.x - np.einsum("ri,rik->rk", p, self.x)[:, None]
         return np.einsum("ri,rik->rk", self.y - p, centred), centred * np.sqrt(p)[:, :, None]
 
-    def effect(self, betas: np.ndarray, weights: np.ndarray) -> np.ndarray:
-        car1 = self.x[:, :, -1] == 1
-        races = car1.any(axis=1)
-        x, active, car1 = self.x[races][:, :, :-1], self.active[races], car1[races]
-        u = np.where(active, np.einsum("rik,bk->bri", x, betas[:, :-1], optimize=True), -np.inf)
-        own = u[:, car1]
+    def changes(self, beta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """As in TopModel; only races with a rider in car 1 count."""
+        car1 = (self.x[:, :, -1] == 1) & self.active
+        u = np.where(self.active, self.x[:, :, :-1] @ beta[:-1], -np.inf)
+        own = np.where(car1, u, 0).sum(axis=1)
         others = np.where(car1, -np.inf, u)
-        top = others.max(axis=2)
-        rest = top + np.log(np.exp(others - top[:, :, None]).sum(axis=2))
-        change = _sigmoid(own + betas[:, -1:] - rest) - _sigmoid(own - rest)
-        w = weights[:, races]
-        return (w * change).sum(axis=1) / w.sum(axis=1)
+        top = others.max(axis=1)
+        rest = top + np.log(np.exp(others - top[:, None]).sum(axis=1))
+        counted = car1.any(axis=1).astype(float)
+        return (_sigmoid(own + beta[-1] - rest) - _sigmoid(own - rest)) * counted, counted
 
 
 Model = TopModel | FieldModel
@@ -276,28 +274,38 @@ def solve(model: Model) -> np.ndarray:
     return beta
 
 
+def effect_of(model: Model, beta: np.ndarray) -> float:
+    change, counted = model.changes(beta)
+    return float(change.sum() / counted.sum())
+
+
 def resampled_effects(model: Model, beta: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """The effect with the races weighted, one Newton step away from the full fit."""
+    """The effect with the races weighted, to first order around the full fit: one Newton
+    step for the coefficients, and the slope of each race's change along it."""
     grad, root = model.parts(beta)
     k = len(beta)
     hess = np.einsum("rmi,rmj->rij", root, root, optimize=True).reshape(len(grad), k * k)
     hessians = (weights @ hess).reshape(-1, k, k) + RIDGE * np.eye(k)
-    betas = beta + np.linalg.solve(hessians, (weights @ grad)[:, :, None])[:, :, 0]
-    return np.concatenate(
-        [
-            model.effect(betas[i : i + CHUNK], weights[i : i + CHUNK])
-            for i in range(0, len(betas), CHUNK)
-        ]
+    steps = np.linalg.solve(hessians, (weights @ grad)[:, :, None])[:, :, 0]
+    change, counted = model.changes(beta)
+    nudge = np.eye(k) * 1e-4
+    slopes = np.column_stack(
+        [(model.changes(beta + d)[0] - model.changes(beta - d)[0]) / 2e-4 for d in nudge]
     )
+    moved = weights @ change + ((weights @ slopes) * steps).sum(axis=1)
+    return moved / (weights @ counted)
 
 
 def _interval(model: Model, beta: np.ndarray, *, n_boot: int, seed: int) -> list[float]:
     rng = np.random.default_rng(seed)
     n = model.races
     effects = []
-    for i in range(0, n_boot, 500):
+    for i in range(0, n_boot, CHUNK):
         weights = np.array(
-            [np.bincount(rng.integers(0, n, n), minlength=n) for _ in range(min(500, n_boot - i))],
+            [
+                np.bincount(rng.integers(0, n, n), minlength=n)
+                for _ in range(min(CHUNK, n_boot - i))
+            ],
             float,
         )
         effects.append(resampled_effects(model, beta, weights))
@@ -385,16 +393,15 @@ def _round(x: float) -> float | None:
 def _effect(model: Model, day: np.ndarray, *, n_boot: int, seed: int) -> dict[str, Any]:
     if model.races == 0:
         return {"races": 0}
-    one = np.ones((1, model.races))
     beta = solve(model)
     median = statistics.median_low(day.tolist())
     halves = []
     for half in (day <= median, day > median):
         part = model.take(half)
-        halves.append(part.effect(solve(part)[None], one[:, : part.races])[0])
+        halves.append(effect_of(part, solve(part)))
     return {
         "races": model.races,
-        "effect": _round(model.effect(beta[None], one)[0]),
+        "effect": _round(effect_of(model, beta)),
         "ci95": _interval(model, beta, n_boot=n_boot, seed=seed),
         "first_half": _round(halves[0]),
         "second_half": _round(halves[1]),

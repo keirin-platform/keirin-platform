@@ -224,7 +224,7 @@ def test_one_step_bootstrap_matches_a_full_refit(kind):
     full = []
     for pick in picks:
         again = model.take(pick)
-        full.append(again.effect(car1.solve(again)[None], np.ones((1, again.races)))[0])
+        full.append(car1.effect_of(again, car1.solve(again)))
     spread = np.std(full)
     assert np.abs(quick - np.array(full)).max() < 0.05 * spread + 2e-4
 
