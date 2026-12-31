@@ -432,10 +432,10 @@ def test_variants_are_the_base_and_every_combination_of_candidates():
     assert v["base"] == predict.BASE_FEATURES
     # with every group of lines: the men's model before the correction and the rating
     assert set(v["size+contest+lead+start"]) == set(predict.CARD_AND_LINES)
-    assert set(FEATURES) - set(predict.DEFAULT_FEATURES) == {  # on trial
-        "form", "fell", "second_x_head_form", "third_x_head_form",
-    }  # fmt: skip
-    assert set(predict.DEFAULT_FEATURES) - set(predict.CARD_AND_LINES) == {
+    form_part = {"form", "fell", "second_x_head_form", "third_x_head_form"}
+    assert predict.DEFAULT_FEATURES == FEATURES
+    assert set(predict.GIRLS_FEATURES) - set(predict.CARD_AND_LINES) == form_part
+    assert set(FEATURES) - set(predict.CARD_AND_LINES) - form_part == {
         "adjust", "second_x_head_adjust", "third_x_head_adjust",
         "rating", "second_x_head_rating", "third_x_head_rating",
     }  # fmt: skip
@@ -737,6 +737,22 @@ def test_predict_race_reads_the_ratings_and_the_correction():
     np.testing.assert_allclose(win(params(b_rating=1.0), date(2026, 9, 14)), [0.5, 0.25, 0.25])
     np.testing.assert_allclose(win(params(b_adjust=LN2 / 3), None), [0.2, 0.4, 0.4])
     assert "rating" not in rows[0]  # the caller's rows are left alone
+
+
+def test_predict_race_reads_the_races_earlier_in_the_meeting():
+    rows = [card(k, racer_id=r, score=90.0) for k, r in ((1, "a"), (2, "b"), (3, "c"))]
+    weights = np.zeros(predict.N_PARAMS)
+    weights[COL["form"]], weights[COL["fell"]] = 1.0, -2.0
+    model = Model({"A": weights}, {"A": 1}, None, None)
+    earlier = [{"a": 1, "b": 2, "z": None}]
+    x = predict.predict_race(model, "Ａ級一般", rows, None, earlier=earlier)
+    first = predict.predict_race(model, "Ａ級一般", rows, None)
+    assert first.probs[:, 0] == pytest.approx([1 / 3] * 3)
+    assert x.probs[0, 0] / x.probs[1, 0] == pytest.approx(math.e)  # +0.5 and -0.5
+    fell = predict.predict_race(
+        model, "Ａ級一般", rows, None, earlier=[{"a": None, "b": 1, "z": 2}]
+    )
+    assert fell.probs[2, 0] / fell.probs[0, 0] == pytest.approx(math.exp(2))
 
 
 def test_predict_race_lists_riders_without_a_score():

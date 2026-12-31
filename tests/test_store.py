@@ -99,6 +99,33 @@ def test_collected_day_is_served_from_tables(tmp_path):
     assert rows[2]["notes"] == "失格/斜行"
 
 
+def test_earlier_races_of_a_live_day_come_from_the_card(tmp_path, live_client):
+    store = Store(tmp_path, live_client)
+    store.card(D, "99", 1)
+    calls = len([c for c in live_client.calls if c[0] == "JSJ002"])
+    assert store.earlier_races(D, "99") == []  # the first day
+    for rider, place in zip(
+        live_client.responses[("JSJ006", race_enc(1))]["sensyuTypeInfo"], ("2", "1"), strict=True
+    ):
+        rider["konResultInfoSubData"] = {
+            "resultInfoSubData": [{"imgTyakuiName": place, "kkrParameter": "x"}]
+        }
+    assert store.earlier_races(D, "99") == [{"000001": 2, "000002": 1}]
+    assert {c[0] for c in live_client.calls} <= {"JSJ057", "JSJ001", "JSJ017", "JSJ002"}
+    assert calls == 1  # the viewer's CachedClient answers the second one from memory
+
+
+def test_earlier_races_of_a_collected_day_come_from_the_tables(tmp_path):
+    from test_form import DAY as FIRST
+    from test_form import three_days, write_meeting
+
+    write_meeting(tmp_path, FIRST, three_days())
+    store = Store(tmp_path, None)  # no network
+    assert store.earlier_races(FIRST, "11") == []
+    second = date.fromordinal(FIRST.toordinal() + 1)
+    assert store.earlier_races(second, "11") == [{"000001": 3, "000002": 1, "000003": 2}]
+
+
 def test_unknown_meeting_raises_not_found(tmp_path, live_client):
     with pytest.raises(NotFound):
         Store(tmp_path, live_client).races(D, "12")

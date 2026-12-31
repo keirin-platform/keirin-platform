@@ -9,7 +9,8 @@ on the days before the races it predicts, and a race only reads the ratings of i
 (`rating.monday`).
 
 `form_summary` then tries how the riders did earlier in the meeting (form.py, `predict.FORM`)
-on top of the model that has both, for the men and for the girls apart.
+on top of the model that has both, for the men and for the girls apart (adopted for both on
+2027-01-01).
 
 Every output is an aggregate: no rider ids or names leave this module.
 """

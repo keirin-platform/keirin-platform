@@ -15,12 +15,14 @@ riders' regions (`lines.guess_formation`). Girls' keirin has no lines: every
 rider of an L級 race rides alone.
 
 The men's models also read how the score is corrected for a class change (score.py) and
-the rating of who beat whom (rating.py), taken on the Monday before the race.
+the rating of who beat whom (rating.py), taken on the Monday before the race. Every model
+reads how the riders did on the earlier days of the meeting (form.py).
 
 A fit uses DEFAULT_FEATURES. `walk_forward` and `compare` score groups of features against
 the model without them on later days: the four groups of line features of 2026-11-17
-(CANDIDATES, `keirin predict-compare`) and the correction and the rating of 2027-01-01
-(STRENGTHS, `keirin predict-strength`) were adopted that way.
+(CANDIDATES, `keirin predict-compare`), the correction and the rating (STRENGTHS, `keirin
+predict-strength`) and the form (FORM, `keirin predict-form`) of 2027-01-01 were adopted
+that way.
 """
 
 from __future__ import annotations
@@ -109,7 +111,7 @@ STRENGTHS = {  # groups of men's features, adopted on 2027-01-01 (`keirin predic
     "adjust": ("adjust", "second_x_head_adjust", "third_x_head_adjust"),
     "rating": ("rating", "second_x_head_rating", "third_x_head_rating"),
 }
-FORM = {  # on trial (docs/prediction.md, `keirin predict-form`)
+FORM = {  # adopted on 2027-01-01 for the men and the girls (`keirin predict-form`)
     "form": ("form", "fell", "second_x_head_form", "third_x_head_form"),
 }
 FRONT_NEAR = 2  # S counts within this of the largest count as "about the same"
@@ -120,10 +122,11 @@ START_CARS = {
     9: (0.0, -1.27, -1.30, -1.98, -1.89, -2.09, -1.95, -2.32, -1.81),
 }
 START_COUNT = 1.33
-DEFAULT_FEATURES = tuple(f for f in FEATURES if f not in FORM["form"])  # what `fit` uses
-CARD_AND_LINES = tuple(  # ... for the girls, and for the men before the groups of STRENGTHS
-    f for f in DEFAULT_FEATURES if not any(f in group for group in STRENGTHS.values())
+DEFAULT_FEATURES = FEATURES  # what `fit` uses for the men
+CARD_AND_LINES = tuple(  # the model before the groups of STRENGTHS and FORM
+    f for f in FEATURES if not any(f in g for g in (*STRENGTHS.values(), *FORM.values()))
 )
+GIRLS_FEATURES = CARD_AND_LINES + FORM["form"]  # what `fit` uses for the girls
 BASE_FEATURES = tuple(  # the model before the groups of CANDIDATES as well
     f for f in CARD_AND_LINES if not any(f in group for group in CANDIDATES.values())
 )
@@ -507,7 +510,7 @@ def fit(
     for group, members in sorted(groups.items()):
         if len(members) < min_races:
             continue
-        default = CARD_AND_LINES if group == "L" else DEFAULT_FEATURES
+        default = GIRLS_FEATURES if group == "L" else DEFAULT_FEATURES
         keep = np.array([f in (default if columns is None else columns) for f in FEATURES])
         x, mask, order = _pack(members, keep)
         start = init.params[group].copy() if init and group in init.params else np.zeros(N_PARAMS)
@@ -1071,16 +1074,24 @@ def predict_race(
     rows: list[dict[str, Any]],
     by_car: dict[int, dict[str, Any]] | None,
     day: date | None = None,
+    earlier: list[form.Places] | None = None,
 ) -> Prediction | None:
     """Probabilities for a race card; None when the race's group has no model.
 
-    `day` picks the ratings of the riders (default: the latest ones of the model).
+    `day` picks the ratings of the riders (default: the latest ones of the model) and
+    `earlier` holds the races of the meeting before that day (form.py; none on the first).
     """
     group = group_of(race_class)
     if group is None or group not in model.params:
         return None
     ratings = model.ratings_on(day)
-    riders = [{**r, "rating": ratings.get(r.get("racer_id"))} for r in rows if not is_scratched(r)]
+    forms = form.totals(earlier or [], ratings)
+    riders = []
+    for r in rows:
+        if not is_scratched(r):
+            so_far, fell = forms.get(r.get("racer_id"), (0.0, 0.0))
+            rated = ratings.get(r.get("racer_id"))
+            riders.append({**r, "rating": rated, "form": so_far, "fell": fell})
     if len(riders) < 2:
         return None
     scratched = sorted(int(r["car_no"]) for r in rows if is_scratched(r))
