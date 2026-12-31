@@ -147,6 +147,28 @@ def test_prediction_reads_the_days_before_from_the_card(tmp_path, monkeypatch):
     assert any("今開催の前の日までの着順" in c.value for c in at.caption)
 
 
+def test_prediction_shows_the_chances_of_the_lines(tmp_path, monkeypatch):
+    monkeypatch.setenv("KEIRIN_TEST_LINKED", "1")
+    monkeypatch.setenv("KEIRIN_TEST_NINFO", "1")
+    at = run_app(tmp_path, monkeypatch)
+    frame = frame_with(at, "主導権を取る")
+    assert list(frame.columns) == ["ライン", "主導権を取る", "1着が出る", "1・2着を占める"]
+    assert set(frame["ライン"]) == {"(1・3)", "2"}  # cars 1 and 3 fight for the same place
+    chances = frame.set_index("ライン")
+    assert chances.loc["(1・3)", "主導権を取る"] == pytest.approx(200 / 3)
+    assert chances["1着が出る"].sum() == pytest.approx(100)
+    assert math.isnan(chances.loc["2", "1・2着を占める"])  # a rider alone cannot
+    assert any("残り半周" in c.value for c in at.caption)
+    assert prediction_frame(at)["1着"].sum() == pytest.approx(100)
+
+
+def test_guessed_lines_have_no_table_of_lines(tmp_path, monkeypatch):
+    monkeypatch.setenv("KEIRIN_TEST_LINKED", "1")
+    at = run_app(tmp_path, monkeypatch)
+    assert any("推定した並び" in c.value for c in at.caption)
+    assert not any("主導権を取る" in d.value.columns for d in at.dataframe)
+
+
 def test_prediction_shows_the_finish_after_the_race(tmp_path, monkeypatch):
     monkeypatch.setenv("KEIRIN_TEST_FINISHED", "1")
     at = run_app(tmp_path, monkeypatch)

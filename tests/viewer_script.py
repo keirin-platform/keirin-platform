@@ -7,8 +7,9 @@ from pathlib import Path
 import numpy as np
 from conftest import MEETING_ENC, FakeClient, race_enc
 
+from keirin import linkage
 from keirin.client import KeirinApiError
-from keirin.predict import CARD_FEATURES, N_PARAMS, Model
+from keirin.predict import CARD_FEATURES, LINE_FEATURES, N_PARAMS, Model
 from keirin.store import CachedClient, Store
 from keirin.viewer import render
 
@@ -47,6 +48,18 @@ params[CARD_FEATURES.index("form")] = 1.0
 model = (
     None if os.environ.get("KEIRIN_TEST_NO_MODEL") else Model({"A": params}, {"A": 1}, None, None)
 )
+
+
+if os.environ.get("KEIRIN_TEST_LINKED"):  # the same weights, with the linkage of the line
+    line = np.zeros(len(LINE_FEATURES) + linkage.N_GIVEN)
+    weights = linkage.Weights(
+        params[: len(CARD_FEATURES)], line, line, np.ones(linkage.N_FIRST),
+        np.zeros(linkage.N_SECOND), 1.0, 1.0,
+    )  # fmt: skip
+    choice = np.zeros(linkage.N_LEAD)
+    model = Model(
+        {"A": params}, {"A": 1}, None, None, linked={"A": linkage.Linked(weights, choice)}
+    )
 
 
 def load_model():

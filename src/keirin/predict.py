@@ -36,7 +36,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 from scipy.optimize import minimize
@@ -444,6 +444,30 @@ def expected_places(theta: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.nd
 
 
 @dataclass(frozen=True)
+class Lines:
+    """Who rides with whom, by row of the race (a rider alone is a line of one)."""
+
+    line: np.ndarray  # (riders,) index of the line
+    pos: np.ndarray  # 1: leader, 2: 番手, ... (contested places are shared)
+    size: np.ndarray
+
+
+def lines_of(cars: list[int], by_car: dict[int, dict[str, Any]]) -> Lines:
+    """The lines of the riders; those missing from `by_car` ride alone."""
+    info = [by_car.get(c) for c in cars]
+    keys = [
+        ("alone", c) if v is None else ("line", v["line_no"])
+        for c, v in zip(cars, info, strict=True)
+    ]
+    index = {key: i for i, key in enumerate(dict.fromkeys(keys))}
+    return Lines(
+        np.array([index[k] for k in keys]),
+        np.array([1 if v is None else v["line_pos"] for v in info]),
+        np.array([1 if v is None else v["line_size"] for v in info]),
+    )
+
+
+@dataclass(frozen=True)
 class Race:
     group: str
     x: np.ndarray  # (riders, K)
@@ -452,6 +476,23 @@ class Race:
     grade: str = ""  # of the meeting
     race_class: str = ""
     earlier: int = 0  # days of the meeting before this one
+    lines: Lines | None = None
+    lead: int | None = None  # row of the rider who took the B (残り半周の先頭)
+    guessed: bool = False  # the formation was guessed from the regions
+
+
+@dataclass(frozen=True)
+class LineChances:
+    """A race seen by the model of linkage.py; the lines are those of `Lines.line`."""
+
+    places: np.ndarray  # (riders, 3): win, top 2, top 3
+    lead: np.ndarray  # (lines,): takes the B
+    win: np.ndarray  # the winner comes from the line
+    first_two: np.ndarray  # ... and the second as well
+
+
+class LinkedModel(Protocol):
+    def race(self, x: np.ndarray, lines: Lines) -> LineChances: ...
 
 
 @dataclass
@@ -461,6 +502,7 @@ class Model:
     first_day: date | None
     last_day: date | None
     ratings: dict[date, dict[str, float]] = field(default_factory=dict)  # see `rating.weekly`
+    linked: dict[str, LinkedModel] = field(default_factory=dict)  # used when the lines are known
 
     def ratings_on(self, day: date | None) -> dict[str, float]:
         """The latest ratings a race of `day` may read (the first ones for an older race)."""
@@ -469,7 +511,12 @@ class Model:
             return self.ratings[max(past)]
         return self.ratings[min(self.ratings)] if self.ratings else {}
 
-    def probabilities(self, group: str, x: np.ndarray) -> np.ndarray | None:
+    def probabilities(
+        self, group: str, x: np.ndarray, lines: Lines | None = None
+    ) -> np.ndarray | None:
+        """`lines` as published (None when they were guessed): the linkage needs the real ones."""
+        if group in self.linked and lines is not None and len(x) >= 3:
+            return self.linked[group].race(x, lines).places
         theta = self.params.get(group)
         return None if theta is None else race_probabilities(theta, x)
 
@@ -617,13 +664,15 @@ def load_races(
             )
             if len(placed) < 3:
                 continue
+            guessed = group != "L" and key not in formations
             if group == "L":
                 by_car = {}  # no lines in girls' keirin
-            elif key in formations:
+            elif not guessed:
                 by_car = close_gaps(formations[key], scratched)
             else:
                 by_car = _by_car(guess_formation([_guess_input(r) for r in riders]))
             order = tuple(i for _, _, i in placed[:3])
+            took_back = [i for i, r in enumerate(riders) if "B" in (r.get("bh") or "")]
             cards = []
             for r in riders:
                 so_far, fell = forms.get(key[0], {}).get(r["racer_id"], (0.0, 0.0))
@@ -645,6 +694,9 @@ def load_races(
                     grades.get(key[0], ""),
                     classes[key],
                     before.get(key[0], (0, []))[0],
+                    lines_of([int(r["car_no"]) for r in riders], by_car),
+                    took_back[0] if len(took_back) == 1 else None,
+                    guessed,
                 )
             )
     return out
@@ -659,17 +711,6 @@ def load_rated_races(
         history = History.from_tables(data_dir, since=window_start(start))
     ratings = rating.weekly(data_dir, start, end)
     return load_races(data_dir, start, end, history=history, ratings=ratings), ratings
-
-
-def fit_recent(data_dir: Path, days: int = TRAINING_DAYS, history: History | None = None) -> Model:
-    """The model of the viewer: fitted on the latest `days` days of collected data."""
-    start = recent_start(data_dir, days)
-    if start is None:
-        return fit([])
-    races, ratings = load_rated_races(data_dir, start, start + timedelta(days=days), history)
-    model = fit(races)
-    model.ratings = ratings
-    return model
 
 
 # --- evaluation ----------------------------------------------------------------------------
@@ -713,7 +754,7 @@ def evaluate(model: Model, races: list[Race]) -> dict[str, Evaluation]:
     """Scores per group and over all races ("all"); races of groups without a model are skipped."""
     parts: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
     for race in races:
-        p = model.probabilities(race.group, race.x)
+        p = model.probabilities(race.group, race.x, None if race.guessed else race.lines)
         if p is None:
             continue
         won, top2, top3 = (np.zeros(len(race.x)) for _ in range(3))
@@ -1058,6 +1099,14 @@ def compare(
 
 
 @dataclass(frozen=True)
+class LineChance:
+    places: tuple[tuple[int, ...], ...]  # car numbers by place (two or more: contested)
+    lead: float | None  # chance to take the B (None: the model does not say)
+    win: float  # ... that the winner comes from the line
+    first_two: float | None  # ... that it takes the 1st and the 2nd (None for one rider)
+
+
+@dataclass(frozen=True)
 class Prediction:
     group: str
     cars: list[int]
@@ -1066,6 +1115,26 @@ class Prediction:
     guessed: bool  # the formation was guessed from the regions
     scratched: list[int]
     no_score: list[int]  # riders without a score (counted 3 below the lowest)
+    lines: tuple[LineChance, ...] = ()  # the men's, once the formation is published
+
+
+def _line_chances(cars: list[int], where: Lines, seen: LineChances) -> tuple[LineChance, ...]:
+    out = []
+    for k in range(len(seen.win)):
+        places: dict[int, list[int]] = defaultdict(list)
+        for car, line, pos in zip(cars, where.line, where.pos, strict=True):
+            if line == k:
+                places[int(pos)].append(car)
+        alone = sum(len(p) for p in places.values()) == 1
+        out.append(
+            LineChance(
+                tuple(tuple(sorted(places[pos])) for pos in sorted(places)),
+                None if np.isnan(seen.lead[k]) else float(seen.lead[k]),
+                float(seen.win[k]),
+                None if alone else float(seen.first_two[k]),
+            )
+        )
+    return tuple(out)
 
 
 def predict_race(
@@ -1103,6 +1172,12 @@ def predict_race(
     else:
         lines, guessed = _by_car(guess_formation([_guess_input(r) for r in riders])), True
     lines = _alone(lines, cars)
-    probs = model.probabilities(group, feature_matrix(riders, lines))
+    x, chances = feature_matrix(riders, lines), ()
+    if group in model.linked and not guessed and len(riders) >= 3:
+        where = lines_of(cars, lines)
+        seen = model.linked[group].race(x, where)
+        probs, chances = seen.places, _line_chances(cars, where, seen)
+    else:
+        probs = model.probabilities(group, x)
     no_score = [c for c, r in zip(cars, riders, strict=True) if not (_num(r.get("score")) or 0) > 0]
-    return Prediction(group, cars, probs, lines, guessed, scratched, no_score)
+    return Prediction(group, cars, probs, lines, guessed, scratched, no_score, chances)

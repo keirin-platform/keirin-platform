@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from keirin import form, predict
+from keirin import form, linkage, predict
 from keirin.client import KeirinApiError, KeirinClient
 from keirin.lines import position_label
 from keirin.multiview import Windows, render_multiview
@@ -57,7 +57,7 @@ def _store(data_dir: str, version: str) -> Store:
 
 @st.cache_resource(show_spinner="予想モデルを学習しています…")
 def _model(data_dir: str, version: str) -> predict.Model:
-    return predict.fit_recent(Path(data_dir), history=_store(data_dir, version).history)
+    return linkage.fit_recent(Path(data_dir), history=_store(data_dir, version).history)
 
 
 def _fetch[T](store: Store, day: date, what: str, fn: Callable[..., T], *args) -> T:
@@ -377,6 +377,24 @@ def prediction_frame(
     return pd.DataFrame(data)
 
 
+def line_frame(prediction: predict.Prediction) -> pd.DataFrame:
+    """What the model says of every line, in percent, the most likely winners first."""
+    lines = sorted(prediction.lines, key=lambda c: -c.win)
+    return pd.DataFrame(
+        {
+            "ライン": [
+                "-".join(
+                    str(p[0]) if len(p) == 1 else f"({'・'.join(map(str, p))})" for p in c.places
+                )
+                for c in lines
+            ],
+            "主導権を取る": [None if c.lead is None else 100 * c.lead for c in lines],
+            "1着が出る": [100 * c.win for c in lines],
+            "1・2着を占める": [None if c.first_two is None else 100 * c.first_two for c in lines],
+        }
+    )
+
+
 def _render_prediction(
     load_model: Callable[[], predict.Model | None] | None,
     race: dict,
@@ -415,6 +433,22 @@ def _render_prediction(
         hide_index=True,
         width="stretch",
     )
+    if prediction.lines:
+        chances = line_frame(prediction)
+        st.dataframe(
+            chances,
+            column_config={
+                name: st.column_config.ProgressColumn(
+                    name, format="%.0f%%", min_value=0, max_value=100
+                )
+                for name in chances.columns[1:]
+            },
+            hide_index=True,
+            width="stretch",
+        )
+        st.caption(
+            "主導権を取る: 残り半周（バック）を先頭で通過する選手が、そのラインから出る確率。"
+        )
     period = (
         f"{model.first_day:%Y/%m/%d}〜{model.last_day:%Y/%m/%d} の"
         if model.first_day and model.last_day
