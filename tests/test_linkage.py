@@ -1,5 +1,6 @@
 import json
-from datetime import timedelta
+from dataclasses import replace
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
@@ -299,3 +300,88 @@ def test_the_result_of_a_race_does_not_reach_its_prediction():
         for name in ("base", "link", "link+two_stage"):
             np.testing.assert_array_equal(a.scored.probs[name], b.scored.probs[name])
         np.testing.assert_array_equal(a.leads, b.leads)
+
+
+def test_fit_recent_reads_the_correction_and_the_weekly_ratings(tmp_path):
+    from test_predict import write_simple_days
+
+    from keirin.timeutil import date_range
+
+    write_simple_days(tmp_path, list(date_range(date(2026, 8, 3), date(2026, 9, 20))))
+    model = linkage.fit_recent(tmp_path, days=40)
+    assert model.races == {"A": 120} and set(model.linked) == {"A"}
+    assert (model.first_day, model.last_day) == (date(2026, 8, 12), date(2026, 9, 20))
+    # Mondays from the week of the first day to the one of the day after the last
+    assert min(model.ratings) == date(2026, 8, 10) and max(model.ratings) == date(2026, 9, 21)
+    races, ratings = predict.load_rated_races(tmp_path, date(2026, 8, 12), date(2026, 9, 21))
+    assert ratings == model.ratings
+    again, fitted = linkage.fit_model(races).linked["A"], model.linked["A"]
+    np.testing.assert_allclose(again.order.card, fitted.order.card)
+    assert fitted.order.card[COL["rating"]] != 0
+    assert fitted.lead is None  # nobody took the B in these races
+    np.testing.assert_allclose(predict.fit(races).params["A"], model.params["A"])
+    assert all(r.guessed for r in races)  # no formation was collected
+    empty = linkage.fit_recent(tmp_path / "empty")
+    assert empty.params == {} and empty.linked == {}
+
+
+def girls(races: list[Race]) -> list[Race]:
+    alone = members(*[1] * 7)
+    return [Race("L", r.x, r.order, r.day, lines=alone, lead=r.lead) for r in races]
+
+
+def test_fit_model_links_the_men_and_not_the_girls():
+    races = simulate(150, link=1.0) + girls(simulate(120, seed=2))
+    model = linkage.fit_model(races)
+    assert set(model.linked) == {"A"} and set(model.params) == {"A", "L"}
+    assert model.races == {"L": 120, "A": 150} and model.first_day == FIRST
+    r = races[0]
+    p = model.probabilities("A", r.x, r.lines)
+    np.testing.assert_allclose(p, model.linked["A"].race(r.x, r.lines).places)
+    # guessed lines, and a race too small for a third place, go to the model of predict.py
+    plain = predict.race_probabilities(model.params["A"], r.x)
+    np.testing.assert_allclose(model.probabilities("A", r.x), plain)
+    assert abs(plain - p).max() > 0.001
+    two = predict.Lines(*(v[:2] for v in (r.lines.line, r.lines.pos, r.lines.size)))
+    assert model.probabilities("A", r.x[:2], two).shape == (2, 3)
+    assert model.probabilities("S", r.x, r.lines) is None
+    small = linkage.fit_model(races, min_races=130)
+    assert set(small.params) == set(small.linked) == {"A"}
+
+
+def test_evaluate_reads_guessed_lines_like_the_viewer():
+    races = simulate(300, link=1.5)
+    model = linkage.fit_model(races)
+    plain = predict.evaluate(predict.fit(races), races)["all"]
+    guessed = predict.evaluate(model, [replace(r, guessed=True) for r in races])["all"]
+    assert guessed.log_loss == pytest.approx(plain.log_loss)
+    assert predict.evaluate(model, races)["all"].brier_top3 < plain.brier_top3
+
+
+def test_predict_race_tells_the_chances_of_the_lines():
+    model = linkage.fit_model(simulate(600, link=1.5, lead=1.0))
+    rows = [full_card(c, 90.0 - c, None, back=8 - c) for c in range(1, 7)]
+    by_car = {
+        c: {"line_no": k, "line_pos": p, "line_size": n, "contested": x}
+        for c, k, p, n, x in (
+            (1, 1, 1, 3, False), (5, 1, 2, 3, True), (3, 1, 2, 3, True),
+            (2, 2, 1, 2, False), (4, 2, 2, 2, False), (6, 3, 1, 1, False),
+        )
+    }  # fmt: skip
+    seen = predict.predict_race(model, "Ａ級一般", rows, by_car)
+    lines = {c.places: c for c in seen.lines}
+    assert set(lines) == {((1,), (3, 5)), ((2,), (4,)), ((6,),)}
+    assert sum(c.lead for c in seen.lines) == pytest.approx(1)
+    assert sum(c.win for c in seen.lines) == pytest.approx(1)
+    alone, first = lines[((6,),)], lines[((1,), (3, 5))]
+    assert alone.first_two is None and 0 < first.first_two < first.win
+    by = dict(zip(seen.cars, seen.probs, strict=True))
+    assert first.win == pytest.approx(by[1][0] + by[3][0] + by[5][0])
+    np.testing.assert_allclose(seen.probs.sum(axis=0), [1, 2, 3])
+    # without a published formation the prediction stays the one of predict.py
+    unknown = predict.predict_race(model, "Ａ級一般", rows, None)
+    before = predict.predict_race(replace(model, linked={}), "Ａ級一般", rows, None)
+    assert unknown.guessed and unknown.lines == ()
+    np.testing.assert_allclose(unknown.probs, before.probs)
+    two = predict.predict_race(model, "Ａ級一般", rows[:2], by_car)  # nobody can be third
+    assert two.lines == () and len(two.cars) == 2

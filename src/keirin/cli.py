@@ -174,7 +174,7 @@ def cmd_predict_eval(args: argparse.Namespace) -> int:
     races, _ = predict.load_rated_races(args.data_dir, start, args.to + timedelta(days=1))
     train = [r for r in races if r.day < args.date]
     test = [r for r in races if r.day >= args.date]
-    model = predict.fit(train, min_races=args.min_races)
+    model = linkage.fit_model(train, min_races=args.min_races)
     if not model.params:
         log.error("not enough races before %s to fit a model", args.date)
         return 1

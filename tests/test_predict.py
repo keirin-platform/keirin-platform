@@ -596,23 +596,6 @@ def test_load_races_reads_the_form_of_the_days_before(tmp_path):
     assert not plain.x[:, form_part].any()
 
 
-def test_fit_recent_reads_the_correction_and_the_weekly_ratings(tmp_path):
-    from keirin.timeutil import date_range
-
-    write_simple_days(tmp_path, list(date_range(date(2026, 8, 3), date(2026, 9, 20))))
-    model = predict.fit_recent(tmp_path, days=40)
-    assert model.races == {"A": 120}
-    assert (model.first_day, model.last_day) == (date(2026, 8, 12), date(2026, 9, 20))
-    # Mondays from the week of the first day to the one of the day after the last
-    assert min(model.ratings) == date(2026, 8, 10) and max(model.ratings) == date(2026, 9, 21)
-    races, ratings = predict.load_rated_races(tmp_path, date(2026, 8, 12), date(2026, 9, 21))
-    assert ratings == model.ratings
-    again = predict.fit(races)
-    np.testing.assert_allclose(again.params["A"], model.params["A"])
-    assert model.params["A"][COL["rating"]] != 0
-    assert predict.fit_recent(tmp_path / "empty").params == {}
-
-
 def test_the_model_reads_the_latest_ratings_up_to_the_day():
     first, second = date(2026, 9, 7), date(2026, 9, 14)
     model = Model({}, {}, None, None, {first: {"a": 1.0}, second: {"a": 2.0}})

@@ -26,7 +26,8 @@ from scipy.optimize import minimize
 from scipy.special import logsumexp
 
 from keirin import predict, strength
-from keirin.predict import FEATURES, KC, L2, K, Lines, Race, Scored
+from keirin.predict import FEATURES, KC, L2, K, LineChances, Lines, Model, Race, Scored
+from keirin.score import History
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ def after_second(b: Batch, first: np.ndarray, second: np.ndarray) -> np.ndarray:
 
 
 N_GIVEN, N_FIRST, N_SECOND = 12, 5, 8
+N_LEAD = K + 3 + len(HEAD_READS) + len(ALONE_READS)
 
 
 # --- fitting ---------------------------------------------------------------------------------
@@ -192,8 +194,9 @@ class Weights:
 def order_objective(b: Batch, order: np.ndarray, given: np.ndarray | None, link: bool):
     """(objective, where its parts end, the units of the card and of the line features).
 
-    The model of predict.py (the same stages, temperatures and penalty) with the features of
-    a known lead in both line parts, and the relations to the first two added.
+    The model of predict.py (the same stages and temperatures) with the features of a known
+    lead in both line parts, and the relations to the first two added. The penalty differs:
+    it weighs every feature in units of its own size, not in the raw units of predict.py.
     """
     rows = np.arange(len(order))
     card, line = b.x[..., :KC], b.x[..., KC:]
@@ -304,6 +307,19 @@ class Linked:
             out[rows] += chances[rows, k][:, None, None, None] * _orders(self.order, some, given)
         return out
 
+    def race(self, x: np.ndarray, lines: Lines) -> LineChances:
+        """One race of three riders or more."""
+        b = pack([(x, lines)])
+        orders = self.orders(b)
+        place = places(orders)[0]
+        count = int(lines.line.max()) + 1
+        return LineChances(
+            place,
+            np.full(count, np.nan) if self.lead is None else self.leads(b)[0],
+            np.array([place[lines.line == k, 0].sum() for k in range(count)]),
+            same_line_first_two(orders, b.line)[0],
+        )
+
 
 def fit(races: list[Race], *, link: bool, lead: bool) -> Linked:
     """The model of one class, from races with lines (and a known B for `lead`)."""
@@ -334,6 +350,35 @@ def same_line_first_two(orders: np.ndarray, line: np.ndarray) -> np.ndarray:
         ],
         axis=1,
     )
+
+
+def fit_model(races: list[Race], *, min_races: int = predict.MIN_RACES) -> Model:
+    """The model of the viewer: predict.py, and the linkage of the line on top for the men.
+
+    A guessed formation is read by predict.py alone: the linkage made the winners of S級
+    worse there (docs/prediction.md).
+    """
+    model = predict.fit(races, min_races=min_races)
+    for group in sorted({"A", "S"} & set(model.params)):
+        members = [r for r in races if r.group == group]
+        known = sum(r.lead is not None for r in members)  # always, in the collected data
+        model.linked[group] = fit(members, link=True, lead=known >= min_races)
+    return model
+
+
+def fit_recent(
+    data_dir: Path, days: int = predict.TRAINING_DAYS, history: History | None = None
+) -> Model:
+    """The model of the viewer, fitted on the latest `days` days of collected data."""
+    start = predict.recent_start(data_dir, days)
+    if start is None:
+        return fit_model([])
+    races, ratings = predict.load_rated_races(
+        data_dir, start, start + timedelta(days=days), history
+    )
+    model = fit_model(races)
+    model.ratings = ratings
+    return model
 
 
 # --- evaluation --------------------------------------------------------------------------------
