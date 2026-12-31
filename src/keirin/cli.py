@@ -25,6 +25,7 @@ from keirin import (
     notify,
     predict,
     rating,
+    rating_eval,
     research,
     storage,
     weather,
@@ -114,22 +115,11 @@ def cmd_corrections(args: argparse.Namespace) -> int:
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
     history = History.from_tables(args.data_dir, since=window_start(args.date))
-    ratings_for = None
-    if args.rating:
-        orders = rating.load_orders(args.data_dir)
-        state: dict[str, dict[str, float]] = {}
-
-        def ratings_for(day: date) -> dict[str, float]:
-            fitted = rating.fit(orders, day, half_life=args.half_life, init=state.get("theta"))
-            state["theta"] = fitted.theta  # warm start for the next day
-            return fitted.theta
-
     result = analysis.evaluate(
         args.data_dir,
         args.date,
         args.to,
         history,
-        ratings_for=ratings_for,
         require_complete=not args.include_incomplete,
     )
     for group, scores in result.items():
@@ -158,6 +148,22 @@ def cmd_rating(args: argparse.Namespace) -> int:
                 f"theta={t:+.3f} score_eq={fitted.score_equivalent(r, maps)} "
                 f"official={card.get('score', '')} races={fitted.weight[r]:.1f}"
             )
+    return 0
+
+
+def cmd_rating_eval(args: argparse.Namespace) -> int:
+    result = {
+        "tuned_on": {"from": args.tune_from.isoformat(), "to": args.tune_to.isoformat()},
+        "evaluated_on": {"from": args.date.isoformat(), "to": args.to.isoformat()},
+        **rating_eval.rating_eval_summary(
+            args.data_dir,
+            tune=(args.tune_from, args.tune_to),
+            test=(args.date, args.to),
+            jobs=args.jobs,
+            n_boot=args.boot,
+        ),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -492,8 +498,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--date", type=date.fromisoformat, required=True, help="first day")
     p.add_argument("--to", type=date.fromisoformat, required=True, help="last day (inclusive)")
     p.add_argument("--data-dir", type=Path, default=Path("."))
-    p.add_argument("--rating", action="store_true", help="also evaluate the rating")
-    p.add_argument("--half-life", type=float, default=rating.DEFAULT_HALF_LIFE)
     p.add_argument(
         "--include-incomplete",
         action="store_true",
@@ -508,6 +512,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-races", type=float, default=3.0)
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_rating)
+
+    p = sub.add_parser(
+        "rating-eval", help="does the rating tell who finishes ahead better than the score? (JSON)"
+    )
+    p.add_argument("--tune-from", type=date.fromisoformat, required=True)
+    p.add_argument("--tune-to", type=date.fromisoformat, required=True, help="choose settings here")
+    p.add_argument("--date", type=date.fromisoformat, required=True, help="first day evaluated")
+    p.add_argument("--to", type=date.fromisoformat, required=True, help="last day (inclusive)")
+    p.add_argument("--jobs", type=int, default=4, help="fits at a time")
+    p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_rating_eval)
 
     p = sub.add_parser(
         "predict-eval", help="fit the prediction model on earlier days and score a period"

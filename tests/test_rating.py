@@ -4,10 +4,8 @@ import numpy as np
 import pytest
 from test_score import write_entries
 
-from keirin import analysis, rating
+from keirin import rating
 from keirin.rating import RaceOrder, fit, load_orders
-from keirin.score import History
-from keirin.timeutil import date_range
 
 AS_OF = date(2026, 6, 1)
 
@@ -103,23 +101,56 @@ def test_load_orders_from_tables(tmp_path):
     assert orders == [RaceOrder(date(2026, 5, 1), ("A", "B"), ("S", "S"))]  # race 2: 1 rider
 
 
-def test_evaluate_with_ratings(tmp_path):
-    day = date(2026, 1, 10)
-    for d in date_range(date(2025, 10, 1), date(2026, 1, 9)):
-        write_entries(tmp_path, d, [])
-    write_entries(
-        tmp_path,
-        day,
-        [
-            {"racer_id": "P", "car_no": 1, "class": "S2", "score": 95.0, "finish_pos": 1},
-            {"racer_id": "Q", "car_no": 2, "class": "S2", "score": 97.0, "finish_pos": 2},
-            {"racer_id": "R", "car_no": 3, "class": "S2", "score": 99.0, "finish_pos": 3},
-        ],
-    )
-    history = History.from_tables(tmp_path)
-    result = analysis.evaluate(
-        tmp_path, day, day, history, ratings_for=lambda d: {"P": 1.0, "Q": 0.0}
-    )
-    assert result["all"]["rating"].pairs == 1  # R has no rating: only the P-Q pair counts
-    assert result["all"]["rating"].rate == 1.0
-    assert result["all"]["official"].rate == 0.0
+def test_the_last_picks_can_be_left_out():
+    # Same first three, but the riders behind them finish in the opposite order.
+    day = AS_OF - timedelta(days=1)
+    orders = [RaceOrder(day, tuple("ABCDE"), ("S",) * 5)] * 3 + [
+        RaceOrder(day, tuple("ABCED"), ("S",) * 5)
+    ]
+    top3 = fit(orders, AS_OF, places=3).theta
+    assert top3["D"] == pytest.approx(top3["E"], abs=1e-4)
+    assert top3["A"] > top3["B"] > top3["C"] > top3["D"]
+    assert fit(orders, AS_OF, places=None).theta["D"] > top3["D"] + 0.01
+
+
+def test_a_dead_heat_is_a_draw(tmp_path):
+    rows = [
+        {"racer_id": "A", "car_no": 1, "class": "S1", "finish_pos": 1},
+        {"racer_id": "B", "car_no": 2, "class": "S1", "finish_pos": 1},
+        {"racer_id": "C", "car_no": 3, "class": "S1", "finish_pos": 3},
+        {"racer_id": "D", "car_no": 4, "class": "S1", "finish_pos": 3},
+    ]
+    write_entries(tmp_path, date(2026, 5, 1), rows)
+    orders = load_orders(tmp_path)
+    assert orders[0].tied == (False, True, False, True)
+    theta = fit(orders, AS_OF).theta
+    assert theta["A"] == pytest.approx(theta["B"], abs=1e-4)
+    assert theta["C"] == pytest.approx(theta["D"], abs=1e-4)
+    assert theta["A"] > theta["C"]
+
+
+def test_fit_finds_the_maximum_of_the_posterior():
+    truth = {f"r{i}": 0.3 * i for i in range(8)}
+    orders = simulate(truth, races=60, field=5)
+    fitted = fit(orders, AS_OF, half_life=90.0, prior=(3.0, 2.0))
+
+    def log_posterior(theta):
+        total = sum(2.0 * v - 2.0 * np.exp(v) for v in theta.values())
+        for o in orders:
+            w = 0.5 ** ((AS_OF - o.date).days / 90.0)
+            for k in range(len(o.order) - 1):
+                field = sum(np.exp(theta[r]) for r in o.order[k:])
+                total += w * (theta[o.order[k]] - np.log(field))
+        return total
+
+    best = log_posterior(fitted.theta)
+    for r in truth:
+        for step in (-0.02, 0.02):
+            assert log_posterior(fitted.theta | {r: fitted.theta[r] + step}) < best
+
+
+def test_a_table_of_orders_gives_the_same_fit():
+    orders = simulate({f"r{i}": 0.2 * i for i in range(9)}, races=50, field=7)
+    a, b = fit(orders, AS_OF), fit(rating.order_table(orders), AS_OF, init={"r0": 1.0})
+    assert a.theta == pytest.approx(b.theta, abs=1e-3)
+    assert a.weight == pytest.approx(b.weight)
