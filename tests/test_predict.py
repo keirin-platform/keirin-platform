@@ -92,7 +92,7 @@ def test_feature_matrix_card_features():
          0, 0, 0, 0, 0, 0.0,
          0, 0, 0],
     ]  # fmt: skip
-    np.testing.assert_allclose(x, expected, atol=1e-9)
+    np.testing.assert_allclose(x[:, : COL["chance_line"]], expected, atol=1e-9)
 
 
 def test_feature_matrix_reads_csv_strings():
@@ -118,7 +118,7 @@ def test_feature_matrix_line_features():
     ]
     by_car = {c: {"line_no": 1, "line_pos": c, "line_size": 4} for c in (1, 2, 3, 4)}
     x = predict.feature_matrix(riders, by_car)
-    lines_part = x[:, len(CARD_FEATURES) :]
+    lines_part = x[:, len(CARD_FEATURES) : COL["chance_line"]]  # without the ones on trial
     # head score (centered) is 90 - 86 = 4; then the candidate features:
     # second_size, third_size, fourth_plus, contested, head_contested, second_x_head_back,
     # front_line, front_two, front_two_lead (nobody has an S: car 1's line takes the front)
@@ -166,6 +166,68 @@ def test_feature_matrix_marks_the_line_expected_to_take_the_front():
     np.testing.assert_allclose(front_columns({5: 2}, {4: 5, 1: 1})[:3], [[1, 1, 0]] * 3)
     # a rider alone is expected to take the front: no line gets it
     np.testing.assert_allclose(front_columns({7: 9}, {4: 5, 1: 1}), 0)
+
+
+def test_front_chances_weigh_the_car_and_the_s_count(monkeypatch):
+    small = (0.0, -LN2, -LN2, 0.0, 0.0, 0.0, 0.0)
+    monkeypatch.setattr(predict, "START_CARS", {7: small, 9: (0.0,) * 9})
+    monkeypatch.setattr(predict, "START_COUNT", 1.0)
+    # weights exp(car) * (1 + S): 1, 1/2 * 4 and 1/2 * 2
+    np.testing.assert_allclose(predict.front_chances([1, 2, 3], [0, 3, 1]), [0.25, 0.5, 0.25])
+    np.testing.assert_allclose(predict.front_chances([3, 1, 2], [1, 0, 3]), [0.25, 0.25, 0.5])
+    # with car 8 or 9 in the race the other table applies (even here)
+    np.testing.assert_allclose(predict.front_chances([1, 2, 9], [0, 3, 0]), [1 / 6, 4 / 6, 1 / 6])
+    assert predict.front_chances([], []).shape == (0,)
+
+
+def test_front_chances_favour_car_1_at_the_same_count():
+    p = predict.front_chances([1, 2, 3, 4, 5, 6, 7], [3] * 7)
+    assert p.sum() == pytest.approx(1.0) and p[0] > 0.4 and p[0] == max(p)
+
+
+def test_feature_matrix_shares_the_front_among_the_lines(monkeypatch):
+    monkeypatch.setattr(predict, "START_CARS", {7: (0.0,) * 7, 9: (0.0,) * 9})
+    monkeypatch.setattr(predict, "START_COUNT", 1.0)
+    trial = [COL[f"{kind}_{name}"] for kind in ("chance", "best") for name in
+             ("line", "two", "two_lead")]  # fmt: skip
+
+    def columns(starts, backs, by_car):
+        riders = [card(c, score=80.0, start=starts.get(c, 0), back=backs.get(c, 0))
+                  for c in range(1, 8)]  # fmt: skip
+        return predict.feature_matrix(riders, predict.close_gaps(by_car, set()))[:, trial]
+
+    two = {c: {"line_no": 1 + (c > 3), "line_pos": c - 3 * (c > 3)} for c in range(1, 7)}
+    # weights 1 + S: 123 have 1 + 1 + 1, 456 have 1 + 4 + 1, car 7 alone has 1 -> 0.3, 0.6
+    x = columns({5: 3}, {4: 5, 1: 1}, two)
+    np.testing.assert_allclose(x[:3], [[0.3, 0.3, 0, 0, 0, 0]] * 3)
+    np.testing.assert_allclose(x[3:6], [[0.6, 0.6, 0.6, 1, 1, 1]] * 3)
+    np.testing.assert_allclose(x[6], 0)  # a rider alone gets nothing
+    # the rider alone is the likeliest: the lines keep their chances, none is the likeliest
+    x = columns({7: 13}, {4: 5, 1: 1}, two)
+    np.testing.assert_allclose(x[:3], [[0.15, 0.15, 0, 0, 0, 0]] * 3)
+    np.testing.assert_allclose(x[3:6], [[0.15, 0.15, 0.15, 0, 0, 0]] * 3)
+    # three lines: no "two lines" columns; riders missing from the formation are alone each
+    three = {c: {"line_no": (c + 1) // 2, "line_pos": 2 - c % 2} for c in range(1, 7)}
+    x = columns({}, {1: 5}, three)
+    np.testing.assert_allclose(x[:6], [[2 / 7, 0, 0, 1, 0, 0]] * 2 + [[2 / 7, 0, 0, 0, 0, 0]] * 4)
+    x = columns({}, {}, {c: v for c, v in two.items() if c < 3})  # five alone, not one group
+    np.testing.assert_allclose(x[:2], [[2 / 7, 0, 0, 1, 0, 0]] * 2)
+    np.testing.assert_allclose(x[2:], 0)
+
+
+def test_two_lines_of_seven():
+    def x(sizes):
+        by_car, car = {}, 0
+        for line_no, size in enumerate(sizes, start=1):
+            for pos in range(1, size + 1):
+                car += 1
+                by_car[car] = {"line_no": line_no, "line_pos": pos}
+        riders = [card(c, score=80.0) for c in range(1, car + 1)]
+        return predict.feature_matrix(riders, predict.close_gaps(by_car, set()))
+
+    assert predict.two_lines_of_seven(x([4, 3])) and predict.two_lines_of_seven(x([3, 2, 1, 1]))
+    assert not predict.two_lines_of_seven(x([3, 2, 2]))
+    assert not predict.two_lines_of_seven(x([3, 3])) and not predict.two_lines_of_seven(x([5, 4]))
 
 
 def test_feature_matrix_marks_a_contested_place():
@@ -308,7 +370,7 @@ def test_fit_with_selected_columns_ignores_the_others():
     assert fitted[CARD_FEATURES.index("win")] == 0
 
 
-def test_fit_uses_every_feature_unless_told_which():
+def test_fit_uses_every_adopted_feature_unless_told_which():
     races = simulate(params(b_score=1.0, g1_second_size=1.0), races=600, field=7)
     at = len(CARD_FEATURES) + LINE_FEATURES.index("second_size")
     assert predict.fit(races).params["A"][at] == pytest.approx(1.0, abs=0.25)
@@ -326,12 +388,23 @@ def test_variants_are_the_base_and_every_combination_of_candidates():
         "size+contest+lead+start",
     ]  # fmt: skip
     assert v["base"] == predict.BASE_FEATURES
-    assert predict.DEFAULT_FEATURES == FEATURES  # the viewer's model has every group
+    # the viewer's model has every group and nothing that is still on trial
+    trial = {f for group in predict.FRONT_TRIALS.values() for f in group}
+    assert set(FEATURES) - set(predict.DEFAULT_FEATURES) == trial
     assert "second_size" not in v["base"] and "second" in v["base"]
     assert set(v["size+lead"]) - set(v["base"]) == {
         "second_size", "third_size", "fourth_plus", "second_x_head_back",
     }  # fmt: skip
-    assert set(v["size+contest+lead+start"]) == set(FEATURES)
+    assert set(v["size+contest+lead+start"]) == set(predict.DEFAULT_FEATURES)
+
+
+def test_front_variants_swap_the_front_features_only():
+    v = predict.front_variants()
+    assert list(v) == ["current", "best", "chance"]
+    assert v["current"] == predict.DEFAULT_FEATURES
+    for name in ("best", "chance"):
+        assert set(v["current"]) - set(v[name]) == set(predict.CANDIDATES["start"])
+        assert set(v[name]) - set(v["current"]) == set(predict.FRONT_TRIALS[name])
 
 
 # --- training data from the tables -----------------------------------------------------
@@ -581,6 +654,21 @@ def test_walk_forward_fits_on_the_days_before_each_block(monkeypatch):
         np.testing.assert_allclose(s.probs["base"].sum(axis=0), [1.0, 2.0, 3.0])
 
 
+def test_walk_forward_gives_the_same_with_several_jobs():
+    first = date(2026, 9, 1)
+    races = dated(simulate(params(b_score=1.0), races=400, field=5), first, per_day=20)
+    one, two = (
+        predict.walk_forward(
+            races, first + timedelta(days=10), first + timedelta(days=20),
+            columns={"base": predict.BASE_FEATURES}, days=10, step=5, min_races=10, jobs=jobs,
+        )
+        for jobs in (1, 2)
+    )  # fmt: skip
+    assert [s.race.day for s in one] == [s.race.day for s in two] and len(one) == 200
+    for a, b in zip(one, two, strict=True):
+        np.testing.assert_allclose(a.probs["base"], b.probs["base"])
+
+
 def test_fit_starts_from_another_model():
     races = simulate(params(b_score=1.0, g1_second_size=1.0), races=600, field=7)
     base = predict.fit(races, columns=predict.BASE_FEATURES)
@@ -651,6 +739,44 @@ def test_compare_does_not_adopt_a_feature_without_an_effect():
     assert abs(result["decisions"]["lead"]["change"]) < 0.01
 
 
+def fixed_scores(rng, races, group, day, gain):
+    """Races between two riders alone; "chance" gives the winner exp(gain) times the odds."""
+    x = np.zeros((2, K))
+    x[:, COL["solo"]] = 1
+    out = []
+    for _ in range(races):
+        p = 0.5 * math.exp(-0.2 * rng.random())
+        better = p * math.exp(gain + 0.01 * rng.normal())
+        probs = {n: np.array([[q, 1, 1], [1 - q, 1, 1]])
+                 for n, q in (("current", p), ("best", p), ("chance", better))}  # fmt: skip
+        out.append(predict.Scored(Race(group, x, (0, 1), day), probs))
+    return out
+
+
+def test_compare_judges_the_front_variants_by_their_own_rule():
+    rng = np.random.default_rng(0)
+    days = (date(2026, 9, 1), date(2026, 9, 2))
+    how = {"base": "current", "judged": ("chance",), "practical": 0.001, "n_boot": 200}
+
+    def verdict(gain_a, gain_s, spread=False, **kwargs):
+        scored = [s for d in days for s in fixed_scores(rng, 400, "A", d, gain_a)]
+        scored += [s for d in days for s in fixed_scores(rng, 100, "S", d, gain_s)]
+        return predict.compare(scored, **how, **kwargs)
+
+    result = verdict(0.0016, -0.0001, group_by_interval=True, new_from=days[1])
+    chance = result["decisions"]["chance"]
+    assert result["practical"] == 0.001 and list(result["decisions"]) == ["chance"]
+    assert result["races"]["new"] == 500 and result["races"]["two_lines7"] == 0
+    # S is worse by the point estimate, but not beyond chance
+    lo, hi = result["variants"]["S"]["chance"]["log_loss"]["ci95"]
+    assert chance["by_group"]["S"] > 0 > lo and hi > 0
+    assert chance["decision"] == "入れる" and result["adopted"] == "chance"
+    # clearly worse in S: not taken, however good in A
+    worse = verdict(0.02, -0.02, group_by_interval=True)
+    assert worse["variants"]["S"]["chance"]["log_loss"]["ci95"][0] > 0
+    assert worse["decisions"]["chance"]["decision"] == "保留" and worse["adopted"] == "current"
+
+
 def test_compare_residuals_by_cell():
     # two riders in a line and one alone; the head always wins, the model says a third each
     x = np.zeros((3, K))
@@ -705,6 +831,25 @@ def test_predict_compare_with_chosen_variants(tmp_path, capsys):
     assert list(result["variants"]["men"]) == ["base", "size", "size+contest+lead+start"]
     assert list(result["decisions"]) == ["size"]
     assert cli.main([*args, "--variants", "nothing"]) == 1
+
+
+def test_predict_compare_of_the_front_variants(tmp_path, capsys):
+    import json
+
+    from keirin import cli
+    from keirin.timeutil import date_range
+
+    write_simple_days(tmp_path, list(date_range(date(2026, 9, 1), date(2026, 9, 20))))
+    code = cli.main(
+        ["predict-compare", "--front", "--date", "2026-09-11", "--to", "2026-09-20", "--days",
+         "10", "--min-races", "10", "--boot", "20", "--new-from", "2026-09-16", "--jobs", "2",
+         "--data-dir", str(tmp_path)]
+    )  # fmt: skip
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert list(result["variants"]["men"]) == ["current", "best", "chance"]
+    assert list(result["decisions"]) == ["chance"] and result["practical"] == 0.001
+    assert result["races"]["men"] == 30 and result["races"]["new"] == 15
 
 
 def test_predict_compare_without_training_data(tmp_path):

@@ -27,6 +27,7 @@ import logging
 import math
 import unicodedata
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -74,6 +75,14 @@ LINE_FEATURES = (
     "front_line",  # in the line expected to take the front (前受け; see front_rider)
     "front_two",  # ... in a race with exactly two lines of two or more riders
     "front_two_lead",  # ... and its leader has more B than the other line's leader
+    # on trial against the three above (2026-12-31): the same three with the chance that a
+    # rider of the line takes the S (see front_chances), and with the likeliest line only
+    "chance_line",
+    "chance_two",
+    "chance_two_lead",
+    "best_line",
+    "best_two",
+    "best_two_lead",
 )
 FEATURES = CARD_FEATURES + LINE_FEATURES
 KC, KL = len(CARD_FEATURES), len(LINE_FEATURES)
@@ -89,9 +98,21 @@ CANDIDATES = {  # groups of line features `variants` adds to the base model
     "lead": ("second_x_head_back",),
     "start": ("front_line", "front_two", "front_two_lead"),
 }
+FRONT_TRIALS = {  # what replaces the "start" group in `front_variants`
+    "best": ("best_line", "best_two", "best_two_lead"),
+    "chance": ("chance_line", "chance_two", "chance_two_lead"),
+}
 FRONT_NEAR = 2  # S counts within this of the largest count as "about the same"
-BASE_FEATURES = tuple(f for f in FEATURES if not any(f in group for group in CANDIDATES.values()))
-DEFAULT_FEATURES = FEATURES  # what `fit` uses (the viewer's model): the base and every group
+# Chance to take the S ~ exp(START_CARS[car] + START_COUNT * log1p(S count on the card)), fitted
+# by `keirin front-model` on the S taken in the men's meetings up to 2025-12-21 (front.py)
+START_CARS = {
+    7: (0.0, -1.29, -1.66, -2.01, -2.17, -2.40, -2.23),
+    9: (0.0, -1.27, -1.30, -1.98, -1.89, -2.09, -1.95, -2.32, -1.81),
+}
+START_COUNT = 1.33
+# what `fit` uses (the viewer's model): the base and every group of CANDIDATES
+DEFAULT_FEATURES = tuple(f for f in FEATURES if not any(f in g for g in FRONT_TRIALS.values()))
+BASE_FEATURES = tuple(f for f in DEFAULT_FEATURES if not any(f in g for g in CANDIDATES.values()))
 
 
 def group_of(race_class: str | None) -> str | None:
@@ -127,6 +148,16 @@ def front_rider(cars: list[int], starts: list[float], near: float = FRONT_NEAR) 
     return min(
         (car, i) for i, (car, s) in enumerate(zip(cars, starts, strict=True)) if s >= top - near
     )[1]
+
+
+def front_chances(cars: list[int], starts: list[float]) -> np.ndarray:
+    """Chance of each rider to take the S, from the car numbers and the S counts on the card
+    (sums to 1 over the race). The car weighs differently in races with cars 8 and 9."""
+    if not cars:
+        return np.zeros(0)
+    weights = START_CARS[9 if max(cars) > 7 else 7]
+    u = np.array([weights[c - 1] for c in cars]) + START_COUNT * np.log1p(starts)
+    return np.exp(u - logsumexp(u))
 
 
 def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any]]) -> np.ndarray:
@@ -203,20 +234,30 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
             else:
                 x[i, col["fourth_plus"]] = 1
 
-    front = front_rider(
-        [int(r["car_no"]) for r in riders], [_num(r.get("start")) or 0.0 for r in riders]
-    )
-    info = lines[front] if front is not None else None
-    if info and int(info["line_size"]) >= 2:
-        front_no = int(info["line_no"])
-        two = len(head_back) == 2  # lines of two or more riders
-        others = [b for line_no, b in head_back.items() if line_no != front_no]
-        lead = two and head_back.get(front_no, 0.0) > others[0]
-        for i, member in enumerate(lines):
-            if member and int(member["line_no"]) == front_no:
-                x[i, col["front_line"]] = 1
-                x[i, col["front_two"]] = two
-                x[i, col["front_two_lead"]] = lead
+    # 前受け: a weight per line of two or more riders (none for a rider alone)
+    cars = [int(r["car_no"]) for r in riders]
+    starts = [_num(r.get("start")) or 0.0 for r in riders]
+    in_line = [int(info["line_no"]) if info else -1 - i for i, info in enumerate(lines)]
+    front = front_rider(cars, starts)
+    takes = front_chances(cars, starts)
+    chance: dict[int, float] = defaultdict(float)
+    for line_no, p in zip(in_line, takes, strict=True):
+        chance[line_no] += float(p)
+    likeliest = max(chance, key=lambda k: chance[k]) if chance else None
+    two = len(head_back) == 2  # lines of two or more riders
+    for i, line_no in enumerate(in_line):
+        if line_no not in head_back:
+            continue
+        others = [b for other, b in head_back.items() if other != line_no]
+        lead = two and head_back[line_no] > others[0]
+        for prefix, weight in (
+            ("front", float(line_no == in_line[front])),
+            ("chance", chance[line_no]),
+            ("best", float(line_no == likeliest)),
+        ):
+            x[i, col[f"{prefix}_line"]] = weight
+            x[i, col[f"{prefix}_two"]] = two * weight
+            x[i, col[f"{prefix}_two_lead"]] = lead * weight
     return x
 
 
@@ -576,7 +617,7 @@ def evaluate(model: Model, races: list[Race]) -> dict[str, Evaluation]:
 # --- comparing feature sets on later days ----------------------------------------------
 
 PRACTICAL_LOG_LOSS = 0.002  # per race; fixed before measuring (docs/prediction.md)
-SEGMENTS = ("men", "A", "S", "S7", "S9", "contested")
+FRONT_PRACTICAL = 0.001  # ... for `front_variants`, which replace features and add none
 
 
 def variants(candidates: dict[str, tuple[str, ...]] | None = None) -> dict[str, tuple[str, ...]]:
@@ -588,6 +629,21 @@ def variants(candidates: dict[str, tuple[str, ...]] | None = None) -> dict[str, 
         for combo in itertools.combinations(candidates, r):
             out["+".join(combo)] = BASE_FEATURES + tuple(f for g in combo for f in candidates[g])
     return out
+
+
+def front_variants() -> dict[str, tuple[str, ...]]:
+    """The viewer's model ("current") and the same with its 前受け features replaced by each
+    of FRONT_TRIALS. Only "chance" is judged; "best" tells a better guess of the line from
+    not betting on one line (docs/prediction.md)."""
+    rest = tuple(f for f in DEFAULT_FEATURES if f not in CANDIDATES["start"])
+    return {"current": DEFAULT_FEATURES} | {k: rest + v for k, v in FRONT_TRIALS.items()}
+
+
+def two_lines_of_seven(x: np.ndarray) -> bool:
+    """Seven riders with exactly two lines of two or more riders."""
+    col = {name: i for i, name in enumerate(FEATURES)}
+    behind = x[:, [col["second"], col["third_plus"], col["solo"]]].any(axis=1)
+    return len(x) == 7 and int((~behind).sum()) == 2
 
 
 def cells_of(x: np.ndarray) -> list[str]:
@@ -626,6 +682,22 @@ class Scored:
     probs: dict[str, np.ndarray]  # variant -> (riders, 3): win, top 2, top 3
 
 
+def _predict_block(
+    train: list[Race], test: list[Race], columns: dict[str, tuple[str, ...]], min_races: int
+) -> list[Scored]:
+    models: dict[str, Model] = {}
+    for name, c in columns.items():  # the later variants start from the first one's weights
+        first = next(iter(models.values()), None)
+        models[name] = fit(train, min_races=min_races, columns=c, init=first)
+    return [
+        Scored(
+            race, {n: expected_places(m.params[race.group], race.x)[0] for n, m in models.items()}
+        )
+        for race in test
+        if all(race.group in m.params for m in models.values())
+    ]
+
+
 def walk_forward(
     races: list[Race],
     start: date,
@@ -636,30 +708,29 @@ def walk_forward(
     step: int = 14,
     groups: tuple[str, ...] = ("A", "S"),
     min_races: int = MIN_RACES,
+    jobs: int = 1,
 ) -> list[Scored]:
     """Predicts the races of start <= day < end in blocks of `step` days; every block uses
-    models fitted on the `days` days before it. Races of a group some variant has no model
-    for are left out."""
+    models fitted on the `days` days before it (`jobs` blocks at a time). Races of a group
+    some variant has no model for are left out."""
     dated = [r for r in races if r.day is not None and r.group in groups]
-    out = []
+    blocks = []
     block = start
     while block < end:
         following = min(block + timedelta(days=step), end)
         train = [r for r in dated if block - timedelta(days=days) <= r.day < block]
-        models: dict[str, Model] = {}
-        for name, c in columns.items():  # the later variants start from the first one's weights
-            first = next(iter(models.values()), None)
-            models[name] = fit(train, min_races=min_races, columns=c, init=first)
-        for race in dated:
-            if block <= race.day < following and all(
-                race.group in m.params for m in models.values()
-            ):
-                probs = {
-                    n: expected_places(m.params[race.group], race.x)[0] for n, m in models.items()
-                }
-                out.append(Scored(race, probs))
+        blocks.append((train, [r for r in dated if block <= r.day < following]))
         block = following
-    return out
+    if jobs == 1:
+        parts = [_predict_block(train, test, columns, min_races) for train, test in blocks]
+    else:
+        with ProcessPoolExecutor(jobs) as pool:
+            waiting = [
+                pool.submit(_predict_block, train, test, columns, min_races)
+                for train, test in blocks
+            ]
+            parts = [w.result() for w in waiting]
+    return [s for part in parts for s in part]
 
 
 def _race_scores(scored: Scored, names: list[str]) -> list[float]:
@@ -713,13 +784,24 @@ def decide_feature(
 
 
 def compare(
-    scored: list[Scored], *, base: str = "base", n_boot: int = 2000, seed: int = 0
+    scored: list[Scored],
+    *,
+    base: str = "base",
+    judged: tuple[str, ...] = tuple(CANDIDATES),
+    practical: float = PRACTICAL_LOG_LOSS,
+    group_by_interval: bool = False,
+    new_from: date | None = None,
+    n_boot: int = 2000,
+    seed: int = 0,
 ) -> dict[str, Any]:
     """How the variants score the same races, against `base` (aggregates only).
 
     Intervals resample races (paired across variants); the halves split at the median
-    race day. A candidate group is judged by `decide_feature` on the men's win log loss
-    of base + that group alone; "adopted" is the variant made of the groups to add.
+    race day. Each `judged` variant (by default: base + one candidate group) is judged by
+    `decide_feature` on the men's win log loss; "adopted" is the variant made of the ones
+    to take. A級 and S級 must not be worse by the point estimates or, with
+    `group_by_interval`, by an interval that lies above 0. `new_from` adds the races from
+    that day on as a segment.
     """
     names = list(scored[0].probs)
     table = np.array([_race_scores(s, names) for s in scored])
@@ -734,7 +816,10 @@ def compare(
         "S7": (group == "S") & (field == 7),
         "S9": (group == "S") & (field == 9),
         "contested": np.array(["contested" in c for c in cells]),
+        "two_lines7": np.array([two_lines_of_seven(s.race.x) for s in scored]),
     }
+    if new_from is not None:
+        masks["new"] = days >= new_from.toordinal()
     rng = np.random.default_rng(seed)
 
     def differences(rows: np.ndarray) -> dict[str, dict[str, dict[str, Any]]]:
@@ -776,16 +861,20 @@ def compare(
 
     by_segment = {segment: differences(mask) for segment, mask in masks.items()}
     decisions, adopted = {}, []
-    for candidate in CANDIDATES:
+    for candidate in judged:
         if candidate not in names:
             continue
         men = by_segment["men"][candidate]["log_loss"]
-        by_group = tuple(
-            by_segment[g][candidate]["log_loss"]["change"] for g in ("A", "S") if by_segment[g]
+        losses = {g: by_segment[g][candidate]["log_loss"] for g in ("A", "S") if by_segment[g]}
+        by_group = tuple(m["change"] for m in losses.values())
+        worst = (
+            tuple(m["ci95"][0] for m in losses.values() if "ci95" in m)
+            if group_by_interval
+            else by_group
         )
         halves = tuple(h for h in men["halves"] if h is not None)
         verdict = (
-            decide_feature(men["change"], tuple(men["ci95"]), halves, by_group)
+            decide_feature(men["change"], tuple(men["ci95"]), halves, worst, practical)
             if "ci95" in men and len(halves) == 2
             else "保留"
         )
@@ -793,7 +882,7 @@ def compare(
             "change": men["change"],
             "ci95": men.get("ci95"),
             "halves": men["halves"],
-            "by_group": dict(zip(("A", "S"), by_group, strict=False)),
+            "by_group": dict(zip(losses, by_group, strict=True)),
             "decision": verdict,
         }
         if verdict == "入れる":
@@ -835,7 +924,7 @@ def compare(
     shown = list(dict.fromkeys([base, adopted_name, names[-1]]))  # base, adopted, everything
     return {
         "races": {segment: int(mask.sum()) for segment, mask in masks.items()},
-        "practical": PRACTICAL_LOG_LOSS,
+        "practical": practical,
         "decisions": decisions,
         "adopted": adopted_name,
         "variants": by_segment,
