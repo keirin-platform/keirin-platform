@@ -51,13 +51,20 @@ def card(car, **fields):
     return {**base, **fields}
 
 
+@pytest.fixture
+def plain_front(monkeypatch):
+    """The chance to take the S is proportional to 1 + the S count, whatever the car."""
+    monkeypatch.setattr(predict, "START_CARS", {7: (0.0,) * 7, 9: (0.0,) * 9})
+    monkeypatch.setattr(predict, "START_COUNT", 1.0)
+
+
 def test_group_of_race_class():
     assert [predict.group_of(c) for c in ("Ａ級一般", "Ｓ級特選", "Ｌ級ガ予", "", None)] == [
         "A", "S", "L", None, None,
     ]  # fmt: skip
 
 
-def test_feature_matrix_card_features():
+def test_feature_matrix_card_features(plain_front):
     riders = [
         card(1, score=90.0, win_rate=20.0, top2_rate=40.0, top3_rate=50.0, style="逃",
              back=3, home=1, start=0, nige=2, makuri=1, sashi=0, mark=0, age=30,
@@ -81,12 +88,12 @@ def test_feature_matrix_card_features():
          0, 0, 0, 0.0, 0.0, 0, 0,
          # 2nd_size 3rd_size 4th+ contested head_contested 2nd*head_back
          0, 0, 0, 0, 0, 0.0,
-         # front_line front_two front_two_lead (S counts 0 / 1 / 0: about the same, so car 1)
-         1, 0, 0],
+         # front_line front_two front_two_lead (S counts 0 / 1 / 0: 1 + 2 of 4)
+         0.75, 0, 0],
         [0.0, 0, 0.1, 0.2, 0.3, 0, 0, 0.0, 0.0, log2, -log4, 1.0, 0,
          1, 0, 0, 3.0, 0.0, 0, 0,
          0, 0, 0, 0, 0, log4,  # behind a head with three B
-         1, 0, 0],
+         0.75, 0, 0],
         [-3.0, 1, 0.0, 0.0, 0.0, 0, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0,
          0, 0, 1, 0.0, 0.0, 0, 0,
          0, 0, 0, 0, 0, 0.0,
@@ -108,7 +115,7 @@ def test_feature_matrix_reads_csv_strings():
     np.testing.assert_allclose(x[:, COL["age"]], [-1.0, 0.0])
 
 
-def test_feature_matrix_line_features():
+def test_feature_matrix_line_features(plain_front):
     riders = [
         card(1, score=90.0, style="追"),
         card(2, score=88.0),
@@ -121,14 +128,14 @@ def test_feature_matrix_line_features():
     lines_part = x[:, len(CARD_FEATURES) :]
     # head score (centered) is 90 - 86 = 4; then the candidate features:
     # second_size, third_size, fourth_plus, contested, head_contested, second_x_head_back,
-    # front_line, front_two, front_two_lead (nobody has an S: car 1's line takes the front)
+    # front_line, front_two, front_two_lead (nobody has an S: four of five)
     np.testing.assert_allclose(
         lines_part,
         [
-            [0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0],  # head of four, a chaser
-            [1, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0],
-            [0, 1, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0],
-            [0, 1, 0, 0, 4, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0],
+            [0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0.8, 0, 0],  # head of four, a chaser
+            [1, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0.8, 0, 0],
+            [0, 1, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0.8, 0, 0],
+            [0, 1, 0, 0, 4, 0, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0],
             [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         ],
     )
@@ -143,29 +150,64 @@ def test_front_rider_is_the_innermost_car_among_the_most_frequent_starters():
     assert predict.front_rider([], []) is None
 
 
-def front_columns(starts: dict[int, int], backs: dict[int, int]) -> np.ndarray:
-    """123/456 and car 7 alone -> the front_line, front_two and front_two_lead columns."""
-    riders = [
-        card(c, score=90.0 - c, start=starts.get(c, 0), back=backs.get(c, 0)) for c in range(1, 8)
-    ]
-    by_car = predict.close_gaps(
-        {c: {"line_no": 1 + (c > 3), "line_pos": c - 3 * (c > 3)} for c in range(1, 7)}, set()
-    )
-    x = predict.feature_matrix(riders, by_car)
-    return x[:, [COL["front_line"], COL["front_two"], COL["front_two_lead"]]]
+def test_front_chances_weigh_the_car_and_the_s_count(monkeypatch):
+    small = (0.0, -LN2, -LN2, 0.0, 0.0, 0.0, 0.0)
+    monkeypatch.setattr(predict, "START_CARS", {7: small, 9: (0.0,) * 9})
+    monkeypatch.setattr(predict, "START_COUNT", 1.0)
+    # weights exp(car) * (1 + S): 1, 1/2 * 4 and 1/2 * 2
+    np.testing.assert_allclose(predict.front_chances([1, 2, 3], [0, 3, 1]), [0.25, 0.5, 0.25])
+    np.testing.assert_allclose(predict.front_chances([3, 1, 2], [1, 0, 3]), [0.25, 0.25, 0.5])
+    # with car 8 or 9 in the race the other table applies (even here)
+    np.testing.assert_allclose(predict.front_chances([1, 2, 9], [0, 3, 0]), [1 / 6, 4 / 6, 1 / 6])
+    assert predict.front_chances([], []).shape == (0,)
 
 
-def test_feature_matrix_marks_the_line_expected_to_take_the_front():
-    # car 5 has by far the most S: its line (4, 5, 6) takes the front; its head has more B
-    front = front_columns({5: 9}, {4: 5, 1: 1})
-    np.testing.assert_allclose(front[3:6], [[1, 1, 1]] * 3)
-    np.testing.assert_allclose(front[[0, 1, 2, 6]], 0)
-    # the same line in front, but the other line's head is the one who leads
-    np.testing.assert_allclose(front_columns({5: 9}, {4: 1, 1: 5})[3:6], [[1, 1, 0]] * 3)
-    # S counts about the same: the inner car's line
-    np.testing.assert_allclose(front_columns({5: 2}, {4: 5, 1: 1})[:3], [[1, 1, 0]] * 3)
-    # a rider alone is expected to take the front: no line gets it
-    np.testing.assert_allclose(front_columns({7: 9}, {4: 5, 1: 1}), 0)
+def test_front_chances_favour_car_1_at_the_same_count():
+    p = predict.front_chances([1, 2, 3, 4, 5, 6, 7], [3] * 7)
+    assert p.sum() == pytest.approx(1.0) and p[0] > 0.4 and p[0] == max(p)
+
+
+def test_feature_matrix_shares_the_front_among_the_lines(plain_front):
+    front = [COL["front_line"], COL["front_two"], COL["front_two_lead"]]
+
+    def columns(starts, backs, by_car):
+        riders = [card(c, score=80.0, start=starts.get(c, 0), back=backs.get(c, 0))
+                  for c in range(1, 8)]  # fmt: skip
+        return predict.feature_matrix(riders, predict.close_gaps(by_car, set()))[:, front]
+
+    two = {c: {"line_no": 1 + (c > 3), "line_pos": c - 3 * (c > 3)} for c in range(1, 7)}
+    # 123 weigh 1 + 1 + 1, 456 weigh 1 + 4 + 1 and car 7, alone, weighs 1; 4 has more B than 1
+    x = columns({5: 3}, {4: 5, 1: 1}, two)
+    np.testing.assert_allclose(x[:3], [[0.3, 0.3, 0]] * 3)
+    np.testing.assert_allclose(x[3:6], [[0.6, 0.6, 0.6]] * 3)
+    np.testing.assert_allclose(x[6], 0)  # a rider alone gets nothing
+    # the rider alone is the likeliest: the lines keep their own chances
+    x = columns({7: 13}, {4: 1, 1: 5}, two)
+    np.testing.assert_allclose(x[:3], [[0.15, 0.15, 0.15]] * 3)
+    np.testing.assert_allclose(x[3:6], [[0.15, 0.15, 0]] * 3)
+    # as many B on both sides: neither line leads
+    np.testing.assert_allclose(columns({}, {4: 2, 1: 2}, two)[:6, 2], 0)
+    # three lines: only the chance itself
+    three = {c: {"line_no": (c + 1) // 2, "line_pos": 2 - c % 2} for c in range(1, 7)}
+    np.testing.assert_allclose(columns({}, {1: 5}, three)[:6], [[2 / 7, 0, 0]] * 6)
+    # riders missing from the formation are alone
+    x = columns({}, {}, {c: v for c, v in two.items() if c < 3})
+    np.testing.assert_allclose(x, [[2 / 7, 0, 0]] * 2 + [[0, 0, 0]] * 5)
+
+
+def test_two_lines_of_seven():
+    def x(sizes):
+        by_car, car = {}, 0
+        for line_no, size in enumerate(sizes, start=1):
+            for pos in range(1, size + 1):
+                car += 1
+                by_car[car] = {"line_no": line_no, "line_pos": pos}
+        riders = [card(c, score=80.0) for c in range(1, car + 1)]
+        return predict.feature_matrix(riders, predict.close_gaps(by_car, set()))
+
+    assert predict.two_lines_of_seven(x([4, 3])) and predict.two_lines_of_seven(x([3, 2, 1, 1]))
+    assert not predict.two_lines_of_seven(x([3, 2, 2]))
+    assert not predict.two_lines_of_seven(x([3, 3])) and not predict.two_lines_of_seven(x([5, 4]))
 
 
 def test_feature_matrix_marks_a_contested_place():
@@ -581,6 +623,21 @@ def test_walk_forward_fits_on_the_days_before_each_block(monkeypatch):
         np.testing.assert_allclose(s.probs["base"].sum(axis=0), [1.0, 2.0, 3.0])
 
 
+def test_walk_forward_gives_the_same_with_several_jobs():
+    first = date(2026, 9, 1)
+    races = dated(simulate(params(b_score=1.0), races=400, field=5), first, per_day=20)
+    one, two = (
+        predict.walk_forward(
+            races, first + timedelta(days=10), first + timedelta(days=20),
+            columns={"base": predict.BASE_FEATURES}, days=10, step=5, min_races=10, jobs=jobs,
+        )
+        for jobs in (1, 2)
+    )  # fmt: skip
+    assert [s.race.day for s in one] == [s.race.day for s in two] and len(one) == 200
+    for a, b in zip(one, two, strict=True):
+        np.testing.assert_allclose(a.probs["base"], b.probs["base"])
+
+
 def test_fit_starts_from_another_model():
     races = simulate(params(b_score=1.0, g1_second_size=1.0), races=600, field=7)
     base = predict.fit(races, columns=predict.BASE_FEATURES)
@@ -679,13 +736,15 @@ def test_predict_compare_command(tmp_path, capsys):
     write_simple_days(tmp_path, list(date_range(date(2026, 9, 1), date(2026, 9, 20))))
     code = cli.main(
         ["predict-compare", "--date", "2026-09-11", "--to", "2026-09-20", "--days", "10",
-         "--step", "5", "--min-races", "10", "--boot", "50", "--data-dir", str(tmp_path)]
+         "--step", "5", "--min-races", "10", "--boot", "50", "--new-from", "2026-09-16",
+         "--jobs", "2", "--data-dir", str(tmp_path)]
     )  # fmt: skip
     out = capsys.readouterr().out
     result = json.loads(out)
     assert code == 0
     assert result["period"] == {"from": "2026-09-11", "to": "2026-09-20"}
     assert result["races"]["men"] == 30 and result["races"]["A"] == 30
+    assert result["races"]["new"] == 15 and result["races"]["two_lines7"] == 0
     assert set(result["decisions"]) == {"size", "contest", "lead", "start"}
     assert len(result["variants"]["men"]) == 16
     assert "テスト" not in out and "racer" not in out  # aggregates only

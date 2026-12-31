@@ -18,6 +18,7 @@ import httpx
 from keirin import (
     analysis,
     car1,
+    front,
     github_commit,
     hatena,
     lines,
@@ -206,7 +207,7 @@ def cmd_predict_compare(args: argparse.Namespace) -> int:
     )
     scored = predict.walk_forward(
         races, args.date, args.to + timedelta(days=1),
-        columns=columns, days=args.days, step=args.step, min_races=args.min_races,
+        columns=columns, days=args.days, step=args.step, min_races=args.min_races, jobs=args.jobs,
     )  # fmt: skip
     if not scored:
         log.error("no race of %s..%s could be predicted from the days before", args.date, args.to)
@@ -216,7 +217,23 @@ def cmd_predict_compare(args: argparse.Namespace) -> int:
         "training_days": args.days,
         "step_days": args.step,
         "added_features": predict.CANDIDATES,
-        **predict.compare(scored, n_boot=args.boot),
+        **predict.compare(scored, n_boot=args.boot, new_from=args.new_from),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_front_model(args: argparse.Namespace) -> int:
+    starts = front.load_starts(
+        args.data_dir, max(args.to, args.check_to) + timedelta(days=1), jobs=args.jobs
+    )
+    if not len(starts):
+        log.error("no men's race up to %s", args.to)
+        return 1
+    result = {
+        "fitted_up_to": args.to.isoformat(),
+        "checked": {"from": args.check_from.isoformat(), "to": args.check_to.isoformat()},
+        **front.front_model_summary(starts, args.to, args.check_from, args.check_to),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -524,10 +541,23 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="compare only these variants with the base (default: every combination)",
     )
+    p.add_argument("--new-from", type=date.fromisoformat, help="also score the days from this one")
+    p.add_argument("--jobs", type=int, default=1, help="blocks predicted at a time")
     p.add_argument("--min-races", type=int, default=predict.MIN_RACES, help="per group")
     p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_predict_compare)
+
+    p = sub.add_parser(
+        "front-model",
+        help="fit who takes the S from the S counts on the cards and check it (JSON)",
+    )
+    p.add_argument("--to", type=date.fromisoformat, required=True, help="fit on cards up to here")
+    p.add_argument("--check-from", type=date.fromisoformat, required=True)
+    p.add_argument("--check-to", type=date.fromisoformat, required=True)
+    p.add_argument("--jobs", type=int, default=4, help="months read at a time")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_front_model)
 
     p = sub.add_parser(
         "line-linkage",
