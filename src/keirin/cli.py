@@ -195,8 +195,8 @@ def cmd_predict_eval(args: argparse.Namespace) -> int:
 
 
 def cmd_predict_compare(args: argparse.Namespace) -> int:
-    columns = predict.front_variants() if args.front else predict.variants()
-    if args.variants and not args.front:
+    columns = predict.variants()
+    if args.variants:
         unknown = [name for name in args.variants if name not in columns]
         if unknown:
             log.error("unknown variants %s (choose from %s)", unknown, ", ".join(columns))
@@ -212,18 +212,12 @@ def cmd_predict_compare(args: argparse.Namespace) -> int:
     if not scored:
         log.error("no race of %s..%s could be predicted from the days before", args.date, args.to)
         return 1
-    question = (
-        {"base": "current", "judged": ("chance",), "practical": predict.FRONT_PRACTICAL,
-         "group_by_interval": True}
-        if args.front
-        else {}
-    )  # fmt: skip
     result = {
         "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
         "training_days": args.days,
         "step_days": args.step,
-        "added_features": predict.FRONT_TRIALS if args.front else predict.CANDIDATES,
-        **predict.compare(scored, n_boot=args.boot, new_from=args.new_from, **question),
+        "added_features": predict.CANDIDATES,
+        **predict.compare(scored, n_boot=args.boot, new_from=args.new_from),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -546,11 +540,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--variants",
         nargs="+",
         help="compare only these variants with the base (default: every combination)",
-    )
-    p.add_argument(
-        "--front",
-        action="store_true",
-        help="compare the ways to guess the line in front instead (docs/prediction.md)",
     )
     p.add_argument("--new-from", type=date.fromisoformat, help="also score the days from this one")
     p.add_argument("--jobs", type=int, default=1, help="blocks predicted at a time")
