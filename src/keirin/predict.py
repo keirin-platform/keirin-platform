@@ -444,6 +444,30 @@ def expected_places(theta: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.nd
 
 
 @dataclass(frozen=True)
+class Lines:
+    """Who rides with whom, by row of the race (a rider alone is a line of one)."""
+
+    line: np.ndarray  # (riders,) index of the line
+    pos: np.ndarray  # 1: leader, 2: 番手, ... (contested places are shared)
+    size: np.ndarray
+
+
+def lines_of(cars: list[int], by_car: dict[int, dict[str, Any]]) -> Lines:
+    """The lines of the riders; those missing from `by_car` ride alone."""
+    info = [by_car.get(c) for c in cars]
+    keys = [
+        ("alone", c) if v is None else ("line", v["line_no"])
+        for c, v in zip(cars, info, strict=True)
+    ]
+    index = {key: i for i, key in enumerate(dict.fromkeys(keys))}
+    return Lines(
+        np.array([index[k] for k in keys]),
+        np.array([1 if v is None else v["line_pos"] for v in info]),
+        np.array([1 if v is None else v["line_size"] for v in info]),
+    )
+
+
+@dataclass(frozen=True)
 class Race:
     group: str
     x: np.ndarray  # (riders, K)
@@ -452,6 +476,8 @@ class Race:
     grade: str = ""  # of the meeting
     race_class: str = ""
     earlier: int = 0  # days of the meeting before this one
+    lines: Lines | None = None
+    lead: int | None = None  # row of the rider who took the B (残り半周の先頭)
 
 
 @dataclass
@@ -624,6 +650,7 @@ def load_races(
             else:
                 by_car = _by_car(guess_formation([_guess_input(r) for r in riders]))
             order = tuple(i for _, _, i in placed[:3])
+            took_back = [i for i, r in enumerate(riders) if "B" in (r.get("bh") or "")]
             cards = []
             for r in riders:
                 so_far, fell = forms.get(key[0], {}).get(r["racer_id"], (0.0, 0.0))
@@ -645,6 +672,8 @@ def load_races(
                     grades.get(key[0], ""),
                     classes[key],
                     before.get(key[0], (0, []))[0],
+                    lines_of([int(r["car_no"]) for r in riders], by_car),
+                    took_back[0] if len(took_back) == 1 else None,
                 )
             )
     return out
