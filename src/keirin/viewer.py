@@ -57,9 +57,7 @@ def _store(data_dir: str, version: str) -> Store:
 
 @st.cache_resource(show_spinner="予想モデルを学習しています…")
 def _model(data_dir: str, version: str) -> predict.Model:
-    path = Path(data_dir)
-    start = predict.recent_start(path, predict.TRAINING_DAYS)
-    return predict.fit(predict.load_races(path, start=start))
+    return predict.fit_recent(Path(data_dir), history=_store(data_dir, version).history)
 
 
 def _fetch[T](store: Store, day: date, what: str, fn: Callable[..., T], *args) -> T:
@@ -255,7 +253,7 @@ def render(
         else:
             _render_result(result, rows)
     with tab_prediction:  # last: the model may still have to be fitted
-        _render_prediction(model, race, rows, formation, result, store.is_collected(day))
+        _render_prediction(model, race, rows, formation, result, day, store.is_collected(day))
     st.caption("データ出典: KEIRIN.JP（個人利用）。補正得点と予想の確率は推定値です。")
 
 
@@ -382,6 +380,7 @@ def _render_prediction(
     rows: list[dict],
     formation: dict | None,
     result: dict | None,
+    day: date,
     collected: bool,
 ) -> None:
     try:
@@ -394,7 +393,7 @@ def _render_prediction(
         st.info("予想モデルを学習できるデータがまだありません。")
         return
     prediction = predict.predict_race(
-        model, race["race_class"], rows, (formation or {}).get("by_car")
+        model, race["race_class"], rows, (formation or {}).get("by_car"), day
     )
     if prediction is None:
         st.info(
@@ -417,14 +416,16 @@ def _render_prediction(
         if model.first_day and model.last_day
         else ""
     )
+    seen = "出走表の成績、昇降級の補正、相手の強さを考慮したレーティング、並び"
     if prediction.group == "L":
+        seen = "出走表の成績"
         lines = "ガールズはラインがないので、全員単騎として計算しています。"
     elif prediction.guessed:
         lines = "並びが未公開なので、府県（地区）から推定した並びで計算しています。"
     else:
         lines = "並びは上の並びで計算しています。"
     notes = [
-        "Plackett–Luce モデル（出走表の成績と並び）による推定値。"
+        f"Plackett–Luce モデル（{seen}）による推定値。"
         f"学習: {period}{GROUP_NAMES[prediction.group]} {model.races[prediction.group]:,} レース。",
         lines,
     ]

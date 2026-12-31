@@ -14,9 +14,13 @@ formation (tables/lines) when there is one, and otherwise guesses it from the
 riders' regions (`lines.guess_formation`). Girls' keirin has no lines: every
 rider of an L級 race rides alone.
 
-A fit uses DEFAULT_FEATURES. `walk_forward` and `compare` score groups of line
-features (CANDIDATES) against the model without them on later days
-(`keirin predict-compare`); the four groups of 2026-11-17 were adopted that way.
+The men's models also read how the score is corrected for a class change (score.py) and
+the rating of who beat whom (rating.py), taken on the Monday before the race.
+
+A fit uses DEFAULT_FEATURES. `walk_forward` and `compare` score groups of features against
+the model without them on later days: the four groups of line features of 2026-11-17
+(CANDIDATES, `keirin predict-compare`) and the correction and the rating of 2027-01-01
+(STRENGTHS, `keirin predict-strength`) were adopted that way.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ import math
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,8 +41,9 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
+from keirin import rating
 from keirin.lines import Formation, guess_formation
-from keirin.score import History
+from keirin.score import History, window_start
 from keirin.storage import table_path
 
 log = logging.getLogger(__name__)
@@ -97,7 +102,7 @@ CANDIDATES = {  # groups of line features `variants` adds to the base model
     "lead": ("second_x_head_back",),
     "start": ("front_line", "front_two", "front_two_lead"),
 }
-STRENGTHS = {  # groups on trial (docs/prediction.md, `keirin predict-strength`)
+STRENGTHS = {  # groups of men's features, adopted on 2027-01-01 (`keirin predict-strength`)
     "adjust": ("adjust", "second_x_head_adjust", "third_x_head_adjust"),
     "rating": ("rating", "second_x_head_rating", "third_x_head_rating"),
 }
@@ -109,11 +114,12 @@ START_CARS = {
     9: (0.0, -1.27, -1.30, -1.98, -1.89, -2.09, -1.95, -2.32, -1.81),
 }
 START_COUNT = 1.33
-DEFAULT_FEATURES = tuple(  # what `fit` uses (the viewer's model)
+DEFAULT_FEATURES = FEATURES  # what `fit` uses (the viewer's model)
+CARD_AND_LINES = tuple(  # ... for the girls, and for the men before the groups of STRENGTHS
     f for f in FEATURES if not any(f in group for group in STRENGTHS.values())
 )
-BASE_FEATURES = tuple(  # the model before the groups of CANDIDATES
-    f for f in DEFAULT_FEATURES if not any(f in group for group in CANDIDATES.values())
+BASE_FEATURES = tuple(  # the model before the groups of CANDIDATES as well
+    f for f in CARD_AND_LINES if not any(f in group for group in CANDIDATES.values())
 )
 
 
@@ -187,10 +193,10 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
     )
     rated = [_num(r.get("rating")) for r in riders]
     lowest = min((v for v in rated if v is not None), default=0.0)
-    rating = np.array([lowest if v is None else v for v in rated])
+    strength = np.array([lowest if v is None else v for v in rated])
     if riders:
         x[:, col["adjust"]] = adjust - adjust.mean()
-        x[:, col["rating"]] = rating - rating.mean()
+        x[:, col["rating"]] = strength - strength.mean()
 
     for i, r in enumerate(riders):
 
@@ -442,6 +448,14 @@ class Model:
     races: dict[str, int]  # group -> number of training races
     first_day: date | None
     last_day: date | None
+    ratings: dict[date, dict[str, float]] = field(default_factory=dict)  # see `rating.weekly`
+
+    def ratings_on(self, day: date | None) -> dict[str, float]:
+        """The latest ratings a race of `day` may read (the first ones for an older race)."""
+        past = [m for m in self.ratings if day is None or m <= day]
+        if past:
+            return self.ratings[max(past)]
+        return self.ratings[min(self.ratings)] if self.ratings else {}
 
     def probabilities(self, group: str, x: np.ndarray) -> np.ndarray | None:
         theta = self.params.get(group)
@@ -472,10 +486,11 @@ def fit(
     """Maximum likelihood per group (groups with fewer than `min_races` are left out).
 
     `columns` restricts the model to those features (the others get a weight of 0),
-    e.g. ("score", "no_score") for a score-only baseline. The default is DEFAULT_FEATURES.
+    e.g. ("score", "no_score") for a score-only baseline. The default is DEFAULT_FEATURES,
+    without the groups of STRENGTHS for the girls (they never change class, and the rating
+    says nothing their score does not; docs/rating.md).
     `init` starts the search from another model's weights (faster for a larger variant).
     """
-    keep = np.array([f in (DEFAULT_FEATURES if columns is None else columns) for f in FEATURES])
     groups: dict[str, list[Race]] = defaultdict(list)
     for race in races:
         groups[race.group].append(race)
@@ -483,12 +498,26 @@ def fit(
     for group, members in sorted(groups.items()):
         if len(members) < min_races:
             continue
+        default = CARD_AND_LINES if group == "L" else DEFAULT_FEATURES
+        keep = np.array([f in (default if columns is None else columns) for f in FEATURES])
         x, mask, order = _pack(members, keep)
         start = init.params[group].copy() if init and group in init.params else np.zeros(N_PARAMS)
-        result = minimize(_objective, start, args=(x, mask, order, l2), jac=True, method="L-BFGS-B")
+        # The features have very different sizes: searching in units of each one's spread takes
+        # about a quarter of the steps to the same weights.
+        size = np.sqrt((x[mask] ** 2).mean(axis=0))
+        size[size == 0] = 1.0
+        scale = 1 / np.concatenate([size, size[KC:], np.ones(2)])
+
+        def scaled(
+            z: np.ndarray, scale=scale, x=x, mask=mask, order=order
+        ) -> tuple[float, np.ndarray]:
+            value, grad = _objective(z * scale, x, mask, order, l2)
+            return value, grad * scale
+
+        result = minimize(scaled, start / scale, jac=True, method="L-BFGS-B")
         if not result.success:
             log.warning("%s: the fit did not converge (%s)", group, result.message)
-        theta = result.x
+        theta = result.x * scale
         theta[:KC][~keep[:KC]] = 0.0
         theta[KC:K][~keep[KC:]] = 0.0
         theta[K : K + KL][~keep[KC:]] = 0.0
@@ -512,11 +541,6 @@ def recent_start(data_dir: Path, days: int) -> date | None:
     """First day of the latest `days` days of collected data (None without data)."""
     files = sorted((data_dir / "tables" / "entries").glob("*/*.csv"))
     return date.fromisoformat(files[-1].stem) - timedelta(days=days - 1) if files else None
-
-
-def monday(day: date) -> date:
-    """The Monday whose ratings the races of `day` read."""
-    return day - timedelta(days=day.weekday())
 
 
 def _adjustment(history: History, row: dict[str, str], day: date) -> float:
@@ -550,7 +574,7 @@ def load_races(
         grades = {
             m["venue_code"]: m["grade"] for m in read_rows(table_path(data_dir, "meetings", day))
         }
-        rating_of = (ratings or {}).get(monday(day), {})
+        rating_of = (ratings or {}).get(rating.monday(day), {})
         formations: dict[tuple[str, str], dict[int, dict[str, Any]]] = defaultdict(dict)
         for r in read_rows(table_path(data_dir, "lines", day)):
             formations[(r["venue_code"], r["race_no"])][int(r["car_no"])] = {
@@ -593,6 +617,28 @@ def load_races(
                 Race(group, feature_matrix(cards, by_car), order, day, grades.get(key[0], ""))
             )
     return out
+
+
+def load_rated_races(
+    data_dir: Path, start: date, end: date, history: History | None = None
+) -> tuple[list[Race], dict[date, dict[str, float]]]:
+    """The races of start <= day < end with every feature filled, and the weekly ratings
+    they read (up to those of `end`, for the races to come)."""
+    if history is None:
+        history = History.from_tables(data_dir, since=window_start(start))
+    ratings = rating.weekly(data_dir, start, end)
+    return load_races(data_dir, start, end, history=history, ratings=ratings), ratings
+
+
+def fit_recent(data_dir: Path, days: int = TRAINING_DAYS, history: History | None = None) -> Model:
+    """The model of the viewer: fitted on the latest `days` days of collected data."""
+    start = recent_start(data_dir, days)
+    if start is None:
+        return fit([])
+    races, ratings = load_rated_races(data_dir, start, start + timedelta(days=days), history)
+    model = fit(races)
+    model.ratings = ratings
+    return model
 
 
 # --- evaluation ----------------------------------------------------------------------------
@@ -996,12 +1042,17 @@ def predict_race(
     race_class: str | None,
     rows: list[dict[str, Any]],
     by_car: dict[int, dict[str, Any]] | None,
+    day: date | None = None,
 ) -> Prediction | None:
-    """Probabilities for a race card; None when the race's group has no model."""
+    """Probabilities for a race card; None when the race's group has no model.
+
+    `day` picks the ratings of the riders (default: the latest ones of the model).
+    """
     group = group_of(race_class)
     if group is None or group not in model.params:
         return None
-    riders = [r for r in rows if not is_scratched(r)]
+    ratings = model.ratings_on(day)
+    riders = [{**r, "rating": ratings.get(r.get("racer_id"))} for r in rows if not is_scratched(r)]
     if len(riders) < 2:
         return None
     scratched = sorted(int(r["car_no"]) for r in rows if is_scratched(r))

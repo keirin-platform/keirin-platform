@@ -170,8 +170,9 @@ def cmd_rating_eval(args: argparse.Namespace) -> int:
 
 def cmd_predict_eval(args: argparse.Namespace) -> int:
     start = args.date - timedelta(days=args.days)  # the same window as the viewer
-    train = predict.load_races(args.data_dir, start=start, end=args.date)
-    test = predict.load_races(args.data_dir, start=args.date, end=args.to + timedelta(days=1))
+    races, _ = predict.load_rated_races(args.data_dir, start, args.to + timedelta(days=1))
+    train = [r for r in races if r.day < args.date]
+    test = [r for r in races if r.day >= args.date]
     model = predict.fit(train, min_races=args.min_races)
     if not model.params:
         log.error("not enough races before %s to fit a model", args.date)

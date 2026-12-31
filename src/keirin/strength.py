@@ -1,10 +1,11 @@
 """Do the corrected score and the rating make the prediction better? See docs/prediction.md.
 
-The prediction reads the official score. Two groups of features are tried on top of it
-(`predict.STRENGTHS`): the correction of the score for class changes, then the rating of
-who beat whom. The rating is judged on top of the correction once that is adopted, so it gets
-no credit for what the corrected score already says. Every model is fitted on the days before
-the races it predicts, and a race only reads the ratings of its Monday (`predict.monday`).
+The model of 2026 read the official score. Two groups of features are tried on top of it
+(`predict.STRENGTHS`, adopted on 2027-01-01): the correction of the score for class changes,
+then the rating of who beat whom. The rating is judged on top of the correction once that is
+adopted, so it gets no credit for what the corrected score already says. Every model is fitted
+on the days before the races it predicts, and a race only reads the ratings of its Monday
+(`rating.monday`).
 
 Every output is an aggregate: no rider ids or names leave this module.
 """
@@ -19,12 +20,12 @@ from typing import Any
 import numpy as np
 
 from keirin import predict, rating, rating_eval
-from keirin.predict import DEFAULT_FEATURES, FEATURES, STRENGTHS, Race, Scored
+from keirin.predict import CARD_AND_LINES, FEATURES, STRENGTHS, Race, Scored
 from keirin.score import History, window_start
 
 # Win log loss per race; decided before the evaluation (docs/prediction.md)
 PRACTICAL = {"adjust": 0.001, "rating": 0.002}
-VARIANTS = predict.variants(STRENGTHS, DEFAULT_FEATURES)  # base, adjust, rating, adjust+rating
+VARIANTS = predict.variants(STRENGTHS, CARD_AND_LINES)  # base, adjust, rating, adjust+rating
 AVERAGE = "adjust+average"  # adjust+rating with every opponent taken as the average of the tier
 TOP_GRADES = ("GP", "G1", "G2", "G3")
 TERM_MONTHS = (1, 2, 3, 7, 8, 9)  # the score window still holds races of the term before
@@ -37,7 +38,7 @@ def weekly_ratings(data_dir: Path, start: date, end: date, *, jobs: int) -> tupl
     """Monday -> rider -> rating for the races of start <= day < end, and the same with every
     opponent taken as an average rider of the tier."""
     table = rating.order_table(rating.load_orders(data_dir))
-    first, last = predict.monday(start), predict.monday(end - timedelta(days=1))
+    first, last = rating.monday(start), rating.monday(end - timedelta(days=1))
     days = list(range(first.toordinal(), last.toordinal() + 1, 7))
     setting = rating_eval.Setting(
         rating.DEFAULT_HALF_LIFE, rating.DEFAULT_PLACES, rating.DEFAULT_PRIOR
@@ -69,7 +70,7 @@ def load_races(
     chunks = []
     while start < end:
         following = min(start + timedelta(days=CHUNK_DAYS), end)
-        mondays = (predict.monday(start), following)
+        mondays = (rating.monday(start), following)
         chunks.append(
             (start, following, [{m: v for m, v in w.items() if mondays[0] <= m < mondays[1]}
                                 for w in ratings])
@@ -104,7 +105,7 @@ def score_races(
     for a, b in zip(scored, other, strict=True):
         if (a.race.day, a.race.order) != (b.race.day, b.race.order):
             raise ValueError("the two sets of races differ")
-        out.append(Scored(a.race, a.probs | b.probs))
+        out.append(Scored(a.race, b.probs | a.probs))  # adjust+rating last: it is calibrated
     return out
 
 

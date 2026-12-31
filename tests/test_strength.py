@@ -129,6 +129,7 @@ def test_summarise_judges_the_rating_on_top_of_the_correction(
     judged = result["decisions"]
     assert (judged["adjust"]["decision"], judged["rating"]["decision"]) == decisions
     assert judged["rating"]["against"] == against
+    assert list(result["calibration"]) == ["base", "adjust+rating"]
     # the same values stand for the average opponents here, so the same change comes out
     men = result["against_adjust"]["men"]
     assert men[strength.AVERAGE]["log_loss"]["change"] == pytest.approx(

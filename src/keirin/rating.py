@@ -24,7 +24,7 @@ from __future__ import annotations
 import csv
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +35,7 @@ from keirin.score import tier
 DEFAULT_HALF_LIFE = 180.0  # days; chosen on 2025-01..06, like the two below (docs/rating.md)
 DEFAULT_PRIOR = (2.0, 1.0)  # Gamma(a, b): one pseudo win and one pseudo exposure
 DEFAULT_PLACES: int | None = None  # use the whole finishing order
+HISTORY_DAYS = 3 * 365  # `weekly` reads no older races (they weigh less than 1.5%)
 
 
 @dataclass(frozen=True)
@@ -45,11 +46,13 @@ class RaceOrder:
     tied: tuple[bool, ...] = ()  # finisher dead-heated with the one before; () = no dead heat
 
 
-def load_orders(data_dir: Path) -> list[RaceOrder]:
+def load_orders(data_dir: Path, since: date | None = None) -> list[RaceOrder]:
     """Finishing orders of every collected race (riders without a place are left out)."""
     orders = []
     for path in sorted((data_dir / "tables" / "entries").glob("*/*.csv")):
         day = date.fromisoformat(path.stem)
+        if since and day < since:
+            continue
         races: dict[tuple[str, str], list[tuple[int, str, str | None]]] = defaultdict(list)
         with path.open(encoding="utf-8") as f:
             for row in csv.DictReader(f):
@@ -218,6 +221,25 @@ def fit(
         {table.ids[i]: float(exposure[i]) for i in seen},
         {table.ids[i]: table.tiers[latest[i]] for i in seen},
     )
+
+
+def monday(day: date) -> date:
+    """The Monday whose ratings the races of `day` read."""
+    return day - timedelta(days=day.weekday())
+
+
+def weekly(data_dir: Path, start: date, end: date) -> dict[date, dict[str, float]]:
+    """Monday -> racer_id -> theta from the races before it, for the races of start..end.
+
+    The fits stop a little early (theta within about 0.004): the viewer waits for them.
+    """
+    table = order_table(load_orders(data_dir, since=end - timedelta(days=HISTORY_DAYS)))
+    out: dict[date, dict[str, float]] = {}
+    day, init = monday(start), None
+    while day <= end:
+        out[day] = init = fit(table, day, init=init, tol=3e-3).theta
+        day += timedelta(days=7)
+    return out
 
 
 def latest_cards(data_dir: Path, before: date) -> dict[str, dict[str, str]]:

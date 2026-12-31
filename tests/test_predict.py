@@ -397,6 +397,15 @@ def test_fit_uses_every_feature_unless_told_which():
     assert asked.params["A"][at] == pytest.approx(1.0, abs=0.25)
 
 
+def test_fit_leaves_the_strengths_out_for_the_girls():
+    races = simulate(params(b_score=1.0, b_rating=1.0, b_adjust=0.5), races=300, field=7)
+    model = predict.fit(races + [Race("L", r.x, r.order, r.day) for r in races])
+    at = [COL["rating"], COL["adjust"]]
+    assert (model.params["A"][at] > 0.3).all() and not model.params["L"][at].any()
+    line_part = [COL["second_x_head_rating"], COL["third_x_head_adjust"]]
+    assert model.params["A"][line_part].any() and not model.params["L"][line_part].any()
+
+
 def test_variants_are_the_base_and_every_combination_of_candidates():
     v = predict.variants()
     assert list(v) == [
@@ -406,9 +415,10 @@ def test_variants_are_the_base_and_every_combination_of_candidates():
         "size+contest+lead+start",
     ]  # fmt: skip
     assert v["base"] == predict.BASE_FEATURES
-    # the viewer's model has every group of lines and none of the groups on trial
-    assert set(v["size+contest+lead+start"]) == set(predict.DEFAULT_FEATURES)
-    assert set(FEATURES) - set(predict.DEFAULT_FEATURES) == {
+    # with every group of lines: the men's model before the correction and the rating
+    assert set(v["size+contest+lead+start"]) == set(predict.CARD_AND_LINES)
+    assert predict.DEFAULT_FEATURES == FEATURES
+    assert set(FEATURES) - set(predict.CARD_AND_LINES) == {
         "adjust", "second_x_head_adjust", "third_x_head_adjust",
         "rating", "second_x_head_rating", "third_x_head_rating",
     }  # fmt: skip
@@ -541,9 +551,31 @@ def test_load_races_reads_the_strengths(tmp_path):
         assert not race.x[:, [COL["adjust"], COL["rating"]]].any()
 
 
-def test_monday():
-    assert predict.monday(date(2026, 9, 7)) == date(2026, 9, 7)
-    assert predict.monday(date(2026, 9, 13)) == date(2026, 9, 7)
+def test_fit_recent_reads_the_correction_and_the_weekly_ratings(tmp_path):
+    from keirin.timeutil import date_range
+
+    write_simple_days(tmp_path, list(date_range(date(2026, 8, 3), date(2026, 9, 20))))
+    model = predict.fit_recent(tmp_path, days=40)
+    assert model.races == {"A": 120}
+    assert (model.first_day, model.last_day) == (date(2026, 8, 12), date(2026, 9, 20))
+    # Mondays from the week of the first day to the one of the day after the last
+    assert min(model.ratings) == date(2026, 8, 10) and max(model.ratings) == date(2026, 9, 21)
+    races, ratings = predict.load_rated_races(tmp_path, date(2026, 8, 12), date(2026, 9, 21))
+    assert ratings == model.ratings
+    again = predict.fit(races)
+    np.testing.assert_allclose(again.params["A"], model.params["A"])
+    assert model.params["A"][COL["rating"]] != 0
+    assert predict.fit_recent(tmp_path / "empty").params == {}
+
+
+def test_the_model_reads_the_latest_ratings_up_to_the_day():
+    first, second = date(2026, 9, 7), date(2026, 9, 14)
+    model = Model({}, {}, None, None, {first: {"a": 1.0}, second: {"a": 2.0}})
+    assert model.ratings_on(date(2026, 9, 13)) == {"a": 1.0}
+    assert model.ratings_on(second) == model.ratings_on(date(2026, 12, 1)) == {"a": 2.0}
+    assert model.ratings_on(None) == {"a": 2.0}
+    assert model.ratings_on(date(2026, 1, 1)) == {"a": 1.0}  # older than the training days
+    assert Model({}, {}, None, None).ratings_on(first) == {}
 
 
 def test_recent_start(tmp_path):
@@ -642,6 +674,24 @@ def test_predict_race_of_girls_has_no_lines():
     pred = predict.predict_race(model, "Ｌ級ガ予", rows, None)
     assert not pred.guessed
     assert {c: info["line_size"] for c, info in pred.by_car.items()} == {1: 1, 2: 1, 3: 1}
+
+
+def test_predict_race_reads_the_ratings_and_the_correction():
+    rows = [
+        card(1, racer_id="a", score=90.0, adjustment=-3.0),
+        card(2, racer_id="b", score=90.0, adjustment=0.0),
+        card(3, racer_id="c", score=90.0, adjustment=0.0),  # not rated: as low as the lowest
+    ]
+    weekly = {date(2026, 9, 7): {"a": 0.0, "b": 0.0}, date(2026, 9, 14): {"a": LN2, "b": 0.0}}
+
+    def win(theta, day):
+        model = Model({"A": theta}, {"A": 1}, None, None, weekly)
+        return predict.predict_race(model, "Ａ級一般", rows, None, day).probs[:, 0]
+
+    np.testing.assert_allclose(win(params(b_rating=1.0), date(2026, 9, 8)), [1 / 3] * 3)
+    np.testing.assert_allclose(win(params(b_rating=1.0), date(2026, 9, 14)), [0.5, 0.25, 0.25])
+    np.testing.assert_allclose(win(params(b_adjust=LN2 / 3), None), [0.2, 0.4, 0.4])
+    assert "rating" not in rows[0]  # the caller's rows are left alone
 
 
 def test_predict_race_lists_riders_without_a_score():
