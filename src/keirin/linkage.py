@@ -25,7 +25,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from keirin import predict, strength
+from keirin import predict, research, strength
 from keirin.predict import FEATURES, KC, L2, K, LineChances, Lines, Model, Race, Scored
 from keirin.score import History
 
@@ -352,6 +352,19 @@ def same_line_first_two(orders: np.ndarray, line: np.ndarray) -> np.ndarray:
     )
 
 
+def line_pairs(line: np.ndarray, pos: np.ndarray) -> np.ndarray:
+    """(pairs, riders, riders): two riders of one line (LAW-001: rivals for a place are out),
+    whatever they ride at, next to each other and further apart."""
+    gap = np.abs(pos[:, None] - pos[None, :]) * (line[:, None] == line[None, :])
+    return np.stack([gap > 0, gap == 1, gap > 1])
+
+
+def pairs_in_top3(orders: np.ndarray, pairs: np.ndarray) -> np.ndarray:
+    """(pairs,): how many of the pairs are expected among the first three of a race."""
+    both = orders.sum(axis=2) + orders.sum(axis=1) + orders.sum(axis=0)  # (a, b), (a, c), (b, c)
+    return np.einsum("ab,kab->k", both, pairs)
+
+
 def fit_model(races: list[Race], *, min_races: int = predict.MIN_RACES) -> Model:
     """The model of the viewer: predict.py, and the linkage of the line on top for the men.
 
@@ -404,6 +417,9 @@ class LinkedRace:
     first_two_seen: bool
     leads: np.ndarray  # chance of every line to take the B
     lead_line: int | None
+    pairs: dict[str, np.ndarray]  # `line_pairs` expected in the top 3
+    pairs_seen: np.ndarray
+    shuffled: float  # pairs in the top 3 minus those of "base", the riders shuffled over the lines
 
 
 def _score_block(train: list[Race], test: list[Race], min_races: int) -> list[LinkedRace]:
@@ -424,8 +440,14 @@ def _score_block(train: list[Race], test: list[Race], min_races: int) -> list[Li
         place = {name: places(o) for name, o in orders.items()}
         two = {name: same_line_first_two(o, b.line).sum(axis=1) for name, o in orders.items()}
         leads = models["link+two_stage"].leads(b)
+        rng = np.random.default_rng(today[0].day.toordinal())
         for i, r in enumerate(today):
             n, (first, second, third) = len(r.x), r.order[:3]
+            own = {name: o[i, :n, :n, :n] for name, o in orders.items()}
+            seen = np.zeros((n, n, n))
+            seen[first, second, third] = 1.0
+            pairs, p = line_pairs(r.lines.line, r.lines.pos), rng.permutation(n)
+            false = line_pairs(r.lines.line[p], r.lines.pos[p])
             out.append(
                 LinkedRace(
                     Scored(r, {name: p[i, :n] for name, p in place.items()}),
@@ -437,6 +459,9 @@ def _score_block(train: list[Race], test: list[Race], min_races: int) -> list[Li
                     bool(r.lines.line[first] == r.lines.line[second]),
                     leads[i, : r.lines.line.max() + 1],
                     None if r.lead is None else int(r.lines.line[r.lead]),
+                    {name: pairs_in_top3(o, pairs) for name, o in own.items()},
+                    pairs_in_top3(seen, pairs),
+                    float((pairs_in_top3(seen, false) - pairs_in_top3(own["base"], false))[0]),
                 )
             )
     return out
@@ -509,6 +534,42 @@ def _linked_measures(races: list[LinkedRace], base: str, n_boot: int) -> dict[st
     return out
 
 
+def _excess(values: np.ndarray, days: np.ndarray, n_boot: int) -> dict[str, Any]:
+    middle = np.sort(days)[(len(days) - 1) // 2]
+    halves = [float(values[part].mean()) for part in (days <= middle, days > middle) if part.any()]
+    ci = research.bootstrap_ci(values, n_boot=n_boot)
+    return {
+        "per_race": round(float(values.mean()), 4),
+        "ci95": [round(v, 4) for v in ci],
+        "halves": [round(v, 4) for v in halves],
+        "decision": research.decide(ci, tuple(halves), research.LINKAGE_PRACTICAL),
+    }
+
+
+def _pair_measures(races: list[LinkedRace], n_boot: int) -> dict[str, Any]:
+    """Pairs of a line in the top 3, seen minus expected: what LAW-001 of keirin-research counts,
+    against models that know where in the line everybody rides."""
+    days = np.array([r.scored.race.day.toordinal() for r in races])
+    seen = np.array([r.pairs_seen for r in races])
+    out: dict[str, Any] = {"seen": [int(v) for v in seen.sum(axis=0)]}
+    for name in races[0].pairs:
+        said = np.array([r.pairs[name] for r in races])
+        kinds = zip(("all", "next", "apart"), (seen - said).T, said.sum(axis=0), strict=True)
+        out[name] = {
+            k: {"expected": round(float(total), 1), **_excess(v, days, n_boot)}
+            for k, v, total in kinds
+        }
+    out["shuffled"] = _excess(np.array([r.shuffled for r in races]), days, n_boot)
+    return out
+
+
+def _most_backs(race: Race) -> int:
+    """The line whose leader has the most B on the card (the better score when equal)."""
+    heads = np.flatnonzero(race.lines.pos == 1)
+    best = max(heads, key=lambda i: (race.x[i, COL["back"]], race.x[i, COL["score"]]))
+    return int(race.lines.line[best])
+
+
 def _lead_measures(races: list[LinkedRace]) -> dict[str, Any]:
     """How the chances to take the B meet who took it."""
     seen = [r for r in races if r.lead_line is not None]
@@ -525,6 +586,9 @@ def _lead_measures(races: list[LinkedRace]) -> dict[str, Any]:
         "log_loss": round(float(np.mean([-np.log(r.leads[r.lead_line]) for r in seen])), 4),
         "log_loss_even": round(float(np.mean([np.log(len(r.leads)) for r in seen])), 4),
         "hit": round(float(np.mean([r.leads.argmax() == r.lead_line for r in seen])), 4),
+        "hit_most_backs": round(
+            float(np.mean([_most_backs(r.scored.race) == r.lead_line for r in seen])), 4
+        ),
         "bins": bins,
     }
 
@@ -558,6 +622,7 @@ def summarise(races: list[LinkedRace], *, new_from: date | None, n_boot: int) ->
         "against_base": against["base"]["variants"],
         **({"against_link": against["link"]["variants"]} if "link" in against else {}),
         "linked": {k: _linked_measures(v, "base", n_boot) for k, v in split.items()},
+        "pairs": {k: _pair_measures(v, n_boot) for k, v in split.items()},
         "lead": {k: _lead_measures(split[k]) for k in ("men", "A", "S") if k in split},
         "calibration": against["base"]["calibration"],
     }

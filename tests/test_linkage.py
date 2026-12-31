@@ -236,6 +236,21 @@ def test_load_races_reads_the_lines_and_the_back(tmp_path):
         assert r.lines.pos.tolist() == [1, 2, 3, 1, 2, 1, 2] and r.lead in (0, 3, 5)
 
 
+def test_pairs_of_a_line_in_the_top_three():
+    line, pos = np.array([0, 0, 0, 0, 1]), np.array([1, 2, 2, 3, 1])  # 1 and 2 are rivals
+    pairs = linkage.line_pairs(line, pos)
+    found = [
+        {(int(a), int(b)) for a, b in zip(*np.nonzero(p), strict=True) if a < b} for p in pairs
+    ]
+    assert found[1] == {(0, 1), (0, 2), (1, 3), (2, 3)} and found[2] == {(0, 3)}
+    assert found[0] == found[1] | found[2]
+    orders = np.zeros((5, 5, 5))
+    orders[3, 4, 0] = 0.5  # one pair, apart, whatever their order
+    orders[1, 0, 3] = 0.25  # three pairs
+    orders[1, 2, 4] = 0.25  # the rivals only
+    np.testing.assert_allclose(linkage.pairs_in_top3(orders, pairs), [1.25, 0.5, 0.75])
+
+
 def test_predict_linkage_command(tmp_path, capsys):
     write_meetings(tmp_path, days=40)
     day = [(FIRST + timedelta(days=d)).isoformat() for d in range(40)]
@@ -252,7 +267,13 @@ def test_predict_linkage_command(tmp_path, capsys):
     assert linked["link"]["change"] < -0.1  # the order knows who follows
     assert abs(linked["link"]["first_two"] - linked["first_two_seen"]) < 0.12
     assert linked["base"]["first_two"] < linked["link"]["first_two"] - 0.1
+    pairs = result["pairs"]["men"]
+    assert pairs["base"]["all"]["decision"] == "正の効果"  # more than the places explain
+    assert abs(pairs["link"]["all"]["per_race"]) < pairs["base"]["all"]["per_race"] / 3
+    assert abs(pairs["shuffled"]["per_race"]) < 0.15
+    assert pairs["seen"][0] == pairs["seen"][1] + pairs["seen"][2]
     lead = result["lead"]["men"]
+    assert 0 < lead["hit_most_backs"] <= 1
     assert lead["races"] == 144 and lead["log_loss"] < lead["log_loss_even"] - 0.3
 
 
