@@ -82,23 +82,23 @@ def test_feature_matrix_card_features(plain_front):
     x = predict.feature_matrix(riders, by_car)
     log4, log2 = math.log(4), math.log(2)
     expected = [
-        # score no  win  top2 top3 逃 両 back  home  start attack age  prevS adjust rating
-        [3.0, 0, 0.2, 0.4, 0.5, 1, 0, log4, log2, 0.0, log4, -1.0, 1, 0, 0,
+        # score no  win  top2 top3 逃 両 back  home  start attack age  prevS adjust rating form fell
+        [3.0, 0, 0.2, 0.4, 0.5, 1, 0, log4, log2, 0.0, log4, -1.0, 1, 0, 0, 0, 0,
          # 2nd 3rd+ solo 2nd*head 3rd*head head_size head_chaser
          0, 0, 0, 0.0, 0.0, 0, 0,
          # 2nd_size 3rd_size 4th+ contested head_contested 2nd*head_back
          0, 0, 0, 0, 0, 0.0,
          # front_line front_two front_two_lead (S counts 0 / 1 / 0: 1 + 2 of 4)
-         # 2nd*head_adjust 3rd*head_adjust 2nd*head_rating 3rd*head_rating
-         0.75, 0, 0, 0, 0, 0, 0],
-        [0.0, 0, 0.1, 0.2, 0.3, 0, 0, 0.0, 0.0, log2, -log4, 1.0, 0, 0, 0,
+         # 2nd/3rd*head_adjust 2nd/3rd*head_rating 2nd/3rd*head_form
+         0.75, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0.0, 0, 0.1, 0.2, 0.3, 0, 0, 0.0, 0.0, log2, -log4, 1.0, 0, 0, 0, 0, 0,
          1, 0, 0, 3.0, 0.0, 0, 0,
          0, 0, 0, 0, 0, log4,  # behind a head with three B
-         0.75, 0, 0, 0, 0, 0, 0],
-        [-3.0, 1, 0.0, 0.0, 0.0, 0, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0,
+         0.75, 0, 0, 0, 0, 0, 0, 0, 0],
+        [-3.0, 1, 0.0, 0.0, 0.0, 0, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0,
          0, 0, 1, 0.0, 0.0, 0, 0,
          0, 0, 0, 0, 0, 0.0,
-         0, 0, 0, 0, 0, 0, 0],
+         0, 0, 0, 0, 0, 0, 0, 0, 0],
     ]  # fmt: skip
     np.testing.assert_allclose(x, expected, atol=1e-9)
 
@@ -161,6 +161,21 @@ def test_feature_matrix_strengths():
     np.testing.assert_allclose(x[:, COL["third_x_head_adjust"]], [0, 0, -3.0, 0])
     np.testing.assert_allclose(x[:, COL["second_x_head_rating"]], [0, 0.5, 0, 0], atol=1e-12)
     np.testing.assert_allclose(x[:, COL["third_x_head_rating"]], [0, 0, 0.5, 0], atol=1e-12)
+
+
+def test_feature_matrix_form():
+    riders = [
+        card(1, score=90.0, form=0.5),
+        card(2, score=88.0, form=-0.3, fell=1.0),
+        card(3, score=86.0, form=0.1),
+        card(4, score=84.0),  # nothing earlier in the meeting
+    ]
+    by_car = {c: {"line_no": 1, "line_pos": c, "line_size": 3} for c in (1, 2, 3)}
+    x = predict.feature_matrix(riders, by_car)
+    np.testing.assert_allclose(x[:, COL["form"]], [0.425, -0.375, 0.025, -0.075])
+    np.testing.assert_allclose(x[:, COL["fell"]], [0, 1, 0, 0])
+    np.testing.assert_allclose(x[:, COL["second_x_head_form"]], [0, 0.425, 0, 0])
+    np.testing.assert_allclose(x[:, COL["third_x_head_form"]], [0, 0, 0.425, 0])
 
 
 def test_feature_matrix_reads_the_better_of_two_contested_heads():
@@ -417,8 +432,10 @@ def test_variants_are_the_base_and_every_combination_of_candidates():
     assert v["base"] == predict.BASE_FEATURES
     # with every group of lines: the men's model before the correction and the rating
     assert set(v["size+contest+lead+start"]) == set(predict.CARD_AND_LINES)
-    assert predict.DEFAULT_FEATURES == FEATURES
-    assert set(FEATURES) - set(predict.CARD_AND_LINES) == {
+    assert set(FEATURES) - set(predict.DEFAULT_FEATURES) == {  # on trial
+        "form", "fell", "second_x_head_form", "third_x_head_form",
+    }  # fmt: skip
+    assert set(predict.DEFAULT_FEATURES) - set(predict.CARD_AND_LINES) == {
         "adjust", "second_x_head_adjust", "third_x_head_adjust",
         "rating", "second_x_head_rating", "third_x_head_rating",
     }  # fmt: skip
@@ -549,6 +566,34 @@ def test_load_races_reads_the_strengths(tmp_path):
     plain = predict.load_races(tmp_path, start=date(2026, 9, 1))
     for race in plain:  # without them the features are 0
         assert not race.x[:, [COL["adjust"], COL["rating"]]].any()
+
+
+def test_load_races_reads_the_form_of_the_days_before(tmp_path):
+    from test_form import DAY, three_days, write_meeting
+
+    from keirin import form
+
+    write_meeting(tmp_path, DAY, three_days())
+    end = DAY + timedelta(days=3)
+    week = {date(2026, 8, 31): {"000001": 1.0, "000002": 0.5, "000003": 0.0, "000004": 0.0}}
+    first, second, third = predict.load_races(tmp_path, DAY, end, ratings=week)
+    assert [r.earlier for r in (first, second, third)] == [0, 1, 2]
+    assert first.race_class == "Ａ級一般"
+    form_part = [COL["form"], COL["fell"]]
+    assert not first.x[:, form_part].any()
+    [theta] = week.values()
+    for race, days in ((second, 1), (third, 2)):
+        so_far = form.totals(form.table_races(tmp_path, DAY + timedelta(days=days), "11"), theta)
+        ids = [f"{k + 1:06d}" for k in range(len(race.x))]
+        expected = np.array([so_far.get(r, (0.0, 0.0)) for r in ids])
+        np.testing.assert_allclose(race.x[:, COL["form"]], expected[:, 0] - expected[:, 0].mean())
+        np.testing.assert_allclose(race.x[:, COL["fell"]], expected[:, 1])
+    assert third.x[1, COL["fell"]] == 1
+    # the same when the days before are outside the range asked for, and 0 without ratings
+    [alone] = predict.load_races(tmp_path, DAY + timedelta(days=2), end, ratings=week)
+    np.testing.assert_allclose(alone.x, third.x)
+    [plain] = predict.load_races(tmp_path, DAY + timedelta(days=2), end)
+    assert not plain.x[:, form_part].any()
 
 
 def test_fit_recent_reads_the_correction_and_the_weekly_ratings(tmp_path):
