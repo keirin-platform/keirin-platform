@@ -17,6 +17,7 @@ Every output is an aggregate: no rider ids or names leave this module.
 
 from __future__ import annotations
 
+import math
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -27,10 +28,12 @@ import numpy as np
 
 from keirin import predict, rating, rating_eval
 from keirin.predict import CARD_AND_LINES, FEATURES, FORM, STRENGTHS, Race, Scored
+from keirin.research import bootstrap_ci, decide
 from keirin.score import History, window_start
 
 # Win log loss per race; decided before the evaluation (docs/prediction.md)
 PRACTICAL = {"adjust": 0.001, "rating": 0.002, "form": 0.001}
+FORM_PRACTICAL = 0.03  # of the difference in wins between the best and the worst form
 VARIANTS = predict.variants(STRENGTHS, CARD_AND_LINES)  # base, adjust, rating, adjust+rating
 WITH_FORM = {  # base, form
     "men": predict.variants(FORM, CARD_AND_LINES + tuple(f for g in STRENGTHS.values() for f in g)),
@@ -211,6 +214,48 @@ def form_segments(races: list[Race]) -> dict[str, np.ndarray]:
     }
 
 
+def form_effect(scored: list[Scored], *, n_boot: int) -> dict[str, Any]:
+    """By how much the rider with the best form of the race beats the probability of the model
+    that does not know the form, minus the same for the rider with the worst form."""
+    at, rows, days = FEATURES.index("form"), [], []
+    for s in scored:
+        so_far = s.race.x[:, at]
+        if s.race.earlier == 0 or np.ptp(so_far) < 1e-9:
+            continue
+        place = np.full(len(so_far), 9)
+        place[list(s.race.order)] = (1, 2, 3)
+        above = np.stack([place == 1, place <= 3]) - s.probs["base"][:, [0, 2]].T
+        ends = (np.isclose(so_far, so_far.max()), np.isclose(so_far, so_far.min()))
+        rows.append([above[k, end].mean() for k in (0, 1) for end in ends])
+        days.append((s.race.day.toordinal(), s.race.earlier))
+    if not rows:
+        return {}
+    value, day = np.array(rows), np.array(days)
+    out = {}
+    earlier = day[:, 1]
+    parts = {"later_days": earlier > 0, "second_day": earlier == 1, "third_day_on": earlier > 1}
+    for name, part in parts.items():
+        if not part.any():
+            continue
+        v, early = value[part], day[part, 0] <= np.median(day[part, 0])
+        out[name] = {"races": int(part.sum())}
+        for k, measure in enumerate(("win", "top3")):
+            best, worst = v[:, 2 * k], v[:, 2 * k + 1]
+            gap = best - worst
+            ci = bootstrap_ci(gap, n_boot=n_boot)
+            halves = tuple(float(gap[h].mean()) if h.any() else math.nan for h in (early, ~early))
+            out[name][measure] = {
+                "best": round(float(best.mean()), 4),
+                "worst": round(float(worst.mean()), 4),
+                "difference": round(float(gap.mean()), 4),
+                "ci95": [round(q, 4) for q in ci],
+                "halves": [round(h, 4) for h in halves],
+            }
+            if measure == "win":
+                out[name][measure]["decision"] = decide(ci, halves, FORM_PRACTICAL)
+    return out
+
+
 def form_summary(
     data_dir: Path,
     *,
@@ -241,6 +286,10 @@ def form_summary(
             "decision": judge(compared["variants"], "form", PRACTICAL["form"], None),
             "variants": compared["variants"],
             "calibration": compared["calibration"],
+            "effect": {
+                label: form_effect([s for s in scored if s.race.group in part], n_boot=n_boot)
+                for label, part in {"all": groups, **{g: (g,) for g in groups}}.items()
+            },
         }
     if not out:
         raise ValueError("no race could be predicted from the days before")

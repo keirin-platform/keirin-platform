@@ -204,3 +204,28 @@ def test_predict_form_command(tmp_path, capsys):
     change = {s: v["form"]["log_loss"]["change"] for s, v in men["variants"].items() if v}
     assert men["decision"]["decision"] == "入れる" and change["later_days"] < -0.1
     assert change["first_day"] == pytest.approx(0, abs=0.02)  # nothing to read yet
+    effect = men["effect"]["all"]["later_days"]
+    assert effect["races"] == 80 and men["effect"]["S"] == {}
+    assert effect["win"]["decision"] == "正の効果" and effect["win"]["difference"] > 0.1
+
+
+def test_form_effect_compares_the_two_ends_of_the_race():
+    def race(form_values, order, earlier=1, day=0):
+        x = np.zeros((len(form_values), len(predict.FEATURES)))
+        x[:, predict.FEATURES.index("form")] = form_values
+        probs = np.tile([0.25, 0.5, 0.75], (len(form_values), 1))
+        r = predict.Race("A", x, order, FIRST + timedelta(days=day), earlier=earlier)
+        return predict.Scored(r, {"base": probs})
+
+    scored = [
+        race([0.5, 0.0, -0.1, -0.4], (0, 1, 2)),  # best wins, worst is fourth
+        race([0.4, 0.4, 0.0, -0.8], (1, 3, 2), day=9),  # two best: the mean of 1st and 4th
+        race([0.0, 0.0, 0.0, 0.0], (0, 1, 2)),  # nothing to tell them apart
+        race([0.5, 0.0, -0.1, -0.4], (0, 1, 2), earlier=0),
+    ]
+    out = strength.form_effect(scored, n_boot=50)["later_days"]
+    assert out["races"] == 2
+    assert (out["win"]["best"], out["win"]["worst"]) == (0.5, -0.25)
+    assert out["win"]["difference"] == 0.75 and out["win"]["halves"] == [1.0, 0.5]
+    assert (out["top3"]["best"], out["top3"]["worst"]) == (0.0, -0.25)
+    assert strength.form_effect(scored[2:], n_boot=50) == {}
