@@ -28,6 +28,7 @@ from keirin import (
     rating_eval,
     research,
     storage,
+    strength,
     weather,
     youtube,
 )
@@ -224,6 +225,30 @@ def cmd_predict_compare(args: argparse.Namespace) -> int:
         "step_days": args.step,
         "added_features": predict.CANDIDATES,
         **predict.compare(scored, n_boot=args.boot, new_from=args.new_from),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_predict_strength(args: argparse.Namespace) -> int:
+    summary = strength.strength_summary(
+        args.data_dir,
+        test=(args.date, args.to),
+        check=(args.check_from, args.check_to),
+        days=args.days,
+        step=args.step,
+        min_races=args.min_races,
+        jobs=args.jobs,
+        n_boot=args.boot,
+        new_from=args.new_from,
+    )
+    result = {
+        "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
+        "check_period": {"from": args.check_from.isoformat(), "to": args.check_to.isoformat()},
+        "training_days": args.days,
+        "step_days": args.step,
+        "added_features": predict.STRENGTHS,
+        **summary,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -563,6 +588,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_predict_compare)
+
+    p = sub.add_parser(
+        "predict-strength",
+        help="score the corrected score and the rating as features on later days (JSON)",
+    )
+    p.add_argument("--date", type=date.fromisoformat, required=True, help="first day to predict")
+    p.add_argument("--to", type=date.fromisoformat, required=True, help="last day (inclusive)")
+    p.add_argument(
+        "--check-from", type=date.fromisoformat, required=True, help="the correction is also"
+        " checked on these days (none of those the deltas were estimated on)",
+    )  # fmt: skip
+    p.add_argument("--check-to", type=date.fromisoformat, required=True)
+    p.add_argument(
+        "--days", type=int, default=predict.TRAINING_DAYS, help="fit on this many days before"
+    )
+    p.add_argument("--step", type=int, default=14, help="refit every this many days")
+    p.add_argument("--new-from", type=date.fromisoformat, help="also score the days from this one")
+    p.add_argument("--jobs", type=int, default=4, help="processes at a time")
+    p.add_argument("--min-races", type=int, default=predict.MIN_RACES, help="per group")
+    p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_predict_strength)
 
     p = sub.add_parser(
         "front-model",

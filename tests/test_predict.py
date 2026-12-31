@@ -82,22 +82,23 @@ def test_feature_matrix_card_features(plain_front):
     x = predict.feature_matrix(riders, by_car)
     log4, log2 = math.log(4), math.log(2)
     expected = [
-        # score no  win  top2 top3 逃 両 back  home  start attack age  prevS
-        [3.0, 0, 0.2, 0.4, 0.5, 1, 0, log4, log2, 0.0, log4, -1.0, 1,
+        # score no  win  top2 top3 逃 両 back  home  start attack age  prevS adjust rating
+        [3.0, 0, 0.2, 0.4, 0.5, 1, 0, log4, log2, 0.0, log4, -1.0, 1, 0, 0,
          # 2nd 3rd+ solo 2nd*head 3rd*head head_size head_chaser
          0, 0, 0, 0.0, 0.0, 0, 0,
          # 2nd_size 3rd_size 4th+ contested head_contested 2nd*head_back
          0, 0, 0, 0, 0, 0.0,
          # front_line front_two front_two_lead (S counts 0 / 1 / 0: 1 + 2 of 4)
-         0.75, 0, 0],
-        [0.0, 0, 0.1, 0.2, 0.3, 0, 0, 0.0, 0.0, log2, -log4, 1.0, 0,
+         # 2nd*head_adjust 3rd*head_adjust 2nd*head_rating 3rd*head_rating
+         0.75, 0, 0, 0, 0, 0, 0],
+        [0.0, 0, 0.1, 0.2, 0.3, 0, 0, 0.0, 0.0, log2, -log4, 1.0, 0, 0, 0,
          1, 0, 0, 3.0, 0.0, 0, 0,
          0, 0, 0, 0, 0, log4,  # behind a head with three B
-         0.75, 0, 0],
-        [-3.0, 1, 0.0, 0.0, 0.0, 0, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0,
+         0.75, 0, 0, 0, 0, 0, 0],
+        [-3.0, 1, 0.0, 0.0, 0.0, 0, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0,
          0, 0, 1, 0.0, 0.0, 0, 0,
          0, 0, 0, 0, 0, 0.0,
-         0, 0, 0],
+         0, 0, 0, 0, 0, 0, 0],
     ]  # fmt: skip
     np.testing.assert_allclose(x, expected, atol=1e-9)
 
@@ -125,7 +126,7 @@ def test_feature_matrix_line_features(plain_front):
     ]
     by_car = {c: {"line_no": 1, "line_pos": c, "line_size": 4} for c in (1, 2, 3, 4)}
     x = predict.feature_matrix(riders, by_car)
-    lines_part = x[:, len(CARD_FEATURES) :]
+    lines_part = x[:, len(CARD_FEATURES) : COL["second_x_head_adjust"]]
     # head score (centered) is 90 - 86 = 4; then the candidate features:
     # second_size, third_size, fourth_plus, contested, head_contested, second_x_head_back,
     # front_line, front_two, front_two_lead (nobody has an S: four of five)
@@ -139,6 +140,43 @@ def test_feature_matrix_line_features(plain_front):
             [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         ],
     )
+
+
+def test_feature_matrix_strengths():
+    riders = [
+        card(1, score="90.0", adjustment=-4.0, rating=0.5),
+        card(2, score="88.0", adjustment=0.0, rating=0.1),
+        card(3, score="86.0", adjustment=0.0, rating=None),  # no rating yet: the lowest
+        card(4, score="0.0", adjustment=9.0, rating=-0.3),  # no score, so nothing to correct
+    ]
+    by_car = {
+        1: {"line_no": 1, "line_pos": 1, "line_size": 3},
+        2: {"line_no": 1, "line_pos": 2, "line_size": 3},
+        3: {"line_no": 1, "line_pos": 3, "line_size": 3},
+    }
+    x = predict.feature_matrix(riders, by_car)
+    np.testing.assert_allclose(x[:, COL["adjust"]], [-3.0, 1.0, 1.0, 1.0])
+    np.testing.assert_allclose(x[:, COL["rating"]], [0.5, 0.1, -0.3, -0.3])  # they average 0
+    np.testing.assert_allclose(x[:, COL["second_x_head_adjust"]], [0, -3.0, 0, 0])
+    np.testing.assert_allclose(x[:, COL["third_x_head_adjust"]], [0, 0, -3.0, 0])
+    np.testing.assert_allclose(x[:, COL["second_x_head_rating"]], [0, 0.5, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(x[:, COL["third_x_head_rating"]], [0, 0, 0.5, 0], atol=1e-12)
+
+
+def test_feature_matrix_reads_the_better_of_two_contested_heads():
+    riders = [
+        card(1, score=90.0, rating=0.0),
+        card(2, score=91.0, rating=1.0),
+        card(3, score=86.0, rating=-1.0),
+    ]
+    by_car = {
+        1: {"line_no": 1, "line_pos": 1, "line_size": 3, "contested": True},
+        2: {"line_no": 1, "line_pos": 1, "line_size": 3, "contested": True},
+        3: {"line_no": 1, "line_pos": 2, "line_size": 3},
+    }
+    x = predict.feature_matrix(riders, by_car)
+    assert x[2, COL["second_x_head"]] == pytest.approx(2.0)
+    assert x[2, COL["second_x_head_rating"]] == pytest.approx(1.0)
 
 
 def test_front_rider_is_the_innermost_car_among_the_most_frequent_starters():
@@ -368,12 +406,16 @@ def test_variants_are_the_base_and_every_combination_of_candidates():
         "size+contest+lead+start",
     ]  # fmt: skip
     assert v["base"] == predict.BASE_FEATURES
-    assert predict.DEFAULT_FEATURES == FEATURES  # the viewer's model has every group
+    # the viewer's model has every group of lines and none of the groups on trial
+    assert set(v["size+contest+lead+start"]) == set(predict.DEFAULT_FEATURES)
+    assert set(FEATURES) - set(predict.DEFAULT_FEATURES) == {
+        "adjust", "second_x_head_adjust", "third_x_head_adjust",
+        "rating", "second_x_head_rating", "third_x_head_rating",
+    }  # fmt: skip
     assert "second_size" not in v["base"] and "second" in v["base"]
     assert set(v["size+lead"]) - set(v["base"]) == {
         "second_size", "third_size", "fourth_plus", "second_x_head_back",
     }  # fmt: skip
-    assert set(v["size+contest+lead+start"]) == set(FEATURES)
 
 
 # --- training data from the tables -----------------------------------------------------
@@ -466,6 +508,42 @@ def test_load_races_closes_the_gap_left_by_a_scratched_rider(tmp_path):
     assert race.x[:, COL["second"]].tolist() == [0, 1, 0]
     assert race.x[:, COL["third_plus"]].tolist() == [0, 0, 0]
     assert race.x[:, COL["head_size"]].tolist() == [0, 0, 0]
+
+
+def test_load_races_reads_the_strengths(tmp_path):
+    from keirin.score import History
+
+    # Rider 1 ran in S級 a month ago and is in A級 now; race days: Tuesday and next Monday.
+    write_day(tmp_path, date(2026, 8, 3), {
+        ("22", 1): ("Ｓ級一般", [full_card(1, 95.0, 5, **{"class": "S2"}),
+                               full_card(5, 96.0, 1, **{"class": "S2"}),
+                               full_card(6, 96.0, 2, **{"class": "S2"})]),
+    })  # fmt: skip
+    rows = [full_card(1, 95.0, 1), full_card(2, 88.0, 2), full_card(3, 86.0, 3)]
+    for day in (date(2026, 9, 1), date(2026, 9, 7)):
+        write_day(tmp_path, day, {("11", 1): ("Ａ級一般", rows)})
+    ratings = {
+        date(2026, 8, 31): {"000001": 0.6, "000002": 0.0},
+        date(2026, 9, 7): {"000001": 0.3, "000002": 0.3, "000003": 0.0},
+    }
+    history = History.from_tables(tmp_path)
+    tuesday, following = predict.load_races(
+        tmp_path, start=date(2026, 9, 1), history=history, ratings=ratings
+    )
+    # rider 3 has no rating in the first week: as low as the lowest
+    np.testing.assert_allclose(tuesday.x[:, COL["rating"]], [0.4, -0.2, -0.2], atol=1e-12)
+    np.testing.assert_allclose(following.x[:, COL["rating"]], [0.1, 0.1, -0.2], atol=1e-12)
+    drop = history.correct("000001", 95.0, "A1", date(2026, 9, 1), exclude_venue="11").adjustment
+    assert drop < -3
+    np.testing.assert_allclose(tuesday.x[:, COL["adjust"]], np.array([2, -1, -1]) * drop / 3)
+    plain = predict.load_races(tmp_path, start=date(2026, 9, 1))
+    for race in plain:  # without them the features are 0
+        assert not race.x[:, [COL["adjust"], COL["rating"]]].any()
+
+
+def test_monday():
+    assert predict.monday(date(2026, 9, 7)) == date(2026, 9, 7)
+    assert predict.monday(date(2026, 9, 13)) == date(2026, 9, 7)
 
 
 def test_recent_start(tmp_path):
