@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import statistics
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -75,6 +74,8 @@ class Concordance:
     concordant: float = 0.0
 
     def add(self, a: float, b: float, finish_a: int, finish_b: int) -> None:
+        if finish_a == finish_b:
+            return  # a dead heat has no better rider
         self.pairs += 1
         if a == b:
             self.concordant += 0.5
@@ -92,27 +93,20 @@ def evaluate(
     end: date,
     history: History,
     deltas: dict[tuple[str, str], float] = STEP_DELTAS,
-    ratings_for: Callable[[date], dict[str, float]] | None = None,
     require_complete: bool = True,
 ) -> dict[str, dict[str, Concordance]]:
     """Pairwise concordance between score order and finishing order, per race.
 
-    Returns {"all" | "affected": {metric: Concordance}} for the metrics "official",
-    "corrected" and, when `ratings_for(day)` is given, "rating" (it must only use
-    races before `day`). All metrics are scored on the same pairs: riders without
-    a rating are left out. "affected" are races with at least one corrected score.
-    With `require_complete`, only races whose riders' score windows are fully
-    collected count.
+    Returns {"all" | "affected": {metric: Concordance}} for the metrics "official" and
+    "corrected" (rating_eval.py compares the rating). "affected" are races with at least
+    one corrected score. With `require_complete`, only races whose riders' score windows
+    are fully collected count.
     """
-    keys = {"official": "score", "corrected": "corrected"} | (
-        {"rating": "rating"} if ratings_for else {}
-    )
+    keys = {"official": "score", "corrected": "corrected"}
     result = {k: {m: Concordance() for m in keys} for k in ("all", "affected")}
     for day in date_range(start, end):
-        theta = ratings_for(day) if ratings_for else {}
         races: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
         for row in corrected_card_rows(data_dir, day, history, deltas):
-            row["rating"] = theta.get(row["racer_id"])
             races[(row["venue_code"], row["race_no"])].append(row)
         for rows in races.values():
             rows = [

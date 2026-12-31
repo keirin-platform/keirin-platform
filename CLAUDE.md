@@ -59,6 +59,7 @@
 
 3. **戦った相手の強さを考慮した評価**（2026-10-03）。オーナーの判断で**レーティング方式**（Plackett–Luce）で進める。
    詳しくは [docs/rating.md](docs/rating.md)。精度が公式の得点を上回ったら、ビューアに列を足す。
+   → **2026-12-31 に評価し、列は足さないと決まった**（補正得点に負けた。合わせると良くなるので、次は予想の特徴として確かめる）。
 
 4. **競輪の通説・セオリーの調査**（2026-10-03）→ keirin-research の [candidates/](https://github.com/keirin-platform/keirin-research/tree/main/candidates)（2026-11-01 に docs/keirin-theories.md から移した）。根拠の強さ、私たちのデータでの簡易集計、確かめ直す時期をまとめた。記事の分析テーマの元ネタ。
 
@@ -183,7 +184,7 @@ uv run keirin corrections --date 2026-09-30 --data-dir ../keirin-data --changed-
 uv run keirin evaluate --date 2026-09-01 --to 2026-09-30 --data-dir ../keirin-data      # 公式と補正後の精度比較
 uv run keirin estimate-deltas --boundary 2026-07-01 --data-dir ../keirin-data           # Δ の推定
 uv run keirin rating --as-of 2026-11-01 --top 20 --data-dir ../keirin-data              # レーティング上位
-uv run keirin evaluate --date 2026-09-01 --to 2026-09-30 --rating --data-dir ../keirin-data  # レーティングも評価
+uv run keirin rating-eval --tune-from 2025-01-01 --tune-to 2025-06-30 --date 2025-07-01 --to 2026-12-23 --jobs 8 --data-dir ../keirin-data  # レーティングを補正得点・公式の得点と比べる（JSON、約3分半。OMP_NUM_THREADS=1 を付ける。docs/rating.md）
 uv run keirin predict-eval --date 2026-09-28 --to 2026-10-04 --data-dir ../keirin-data   # 予想の評価（前日までで学習）
 uv run keirin predict-compare --date 2025-12-22 --to 2026-11-15 --data-dir ../keirin-data  # 予想の特徴の組を、足す前のモデルと比べる（14日ごとに学習し直す、JSON。全部で約1時間。`--jobs 8` で並列〔OMP_NUM_THREADS=1 を付ける〕、`--new-from` で新しい期間だけの値も出す。docs/prediction.md）
 uv run keirin front-model --to 2025-12-21 --check-from 2025-12-22 --check-to 2026-12-23 --data-dir ../keirin-data  # S（前受け）の取りやすさを、開催ごとに取った S の数から学習して確かめる（JSON、約10秒。docs/prediction.md）
@@ -208,8 +209,9 @@ src/keirin/
   storage.py        raw と CSV のファイル配置、読み書き
   github_commit.py  GitHub API で署名付きコミットを作る
   score.py          競走得点の昇降級補正（tier、Δ、窓、History）
-  analysis.py       補正つき出走表、精度評価（公式、補正後、レーティング）、Δ の推定
+  analysis.py       補正つき出走表、精度評価（公式、補正後）、Δ の推定
   rating.py         相手の強さを考慮したレーティング（Plackett–Luce、時間減衰、得点換算）
+  rating_eval.py    レーティングと得点の比較（開催の初日より前だけで計算、設定の選択、判定）。集計値だけを JSON で出す。docs/rating.md
   hatena.py         keirin-blog の記事をはてなブログに同期（AtomPub、Fotolife、状態ファイル）
   lines.py          ライン（並び）の取得と解析（keirin.jp の nInfo、オッズパークの並び、raw の統合、lines テーブル）、位置のラベル、
                     府県（地区）からの並びの推定（guess_formation）
@@ -316,6 +318,11 @@ infra/blog-repo/    ブログリポジトリ（keirin-blog）に置くファイ�
   - **開催ごとに取った S の数は復元できる**: 出走表の回数は「当月と前の3か月」の合計なので、同じ月の中の2つの開催なら、差がその開催で取った数になる（B で確かめて 97.6% 一致）。「S は復元できない」というこれまでの記録は、月をまたぐときだけの話だった。
   - 設計のときの学習のしかた（4か月分の合計に合わせる）には偏りがあり、架空のデータのテストで見つけて、予想の評価の前に直した。
   - 1番車の検証に書いた「1番車の選手が S を取る割合は約6割」も誤りで、正しくは約47%（2番車 17%、3番車 12%）。2025年4月の前後で変わっていないという結論は同じ。docs/car1.md を直した。
+- 2026-12-31 **レーティングを評価し、ビューアに列は足さないと決めた**（オーナーが設計を了承。基準は測る前に [docs/rating.md](docs/rating.md) に書いた）。
+  - 男子 37,276 レース（2025-07-01〜2026-12-23）で、値が高い方が先着した組の割合は、公式の得点 66.5%、補正得点 67.0%、レーティング 66.7%。補正得点との差は −0.29 ポイント（区間 −0.39〜−0.18）。ガールズは −0.14 ポイントで、実質的な差なし。
+  - 相手を1人ずつ見る効果はある（相手を級班の平均とみなすより +1.2 ポイント）が、番組ごとの平均点に相手のレベルの大半が入っているとみられ、得点には届かない。
+  - 補正得点と 7 : 3 で合わせると +0.33 ポイント良くなり、1着の対数損失も良くなる。得点にない情報があるので、予想の特徴として別に確かめる。
+  - 副産物: 補正得点は公式の得点より +0.56 ポイント（昇降級した選手がいるレースでは +1.34）よく当たる。Δ の推定に使っていない期間でも同じ。
 - 2026-10-04 1回あたりの収集日数を10日から15日に増やした（オーナー判断）。JSJ002 で1日のリクエストが減ったので、1回あたりのアクセス量は以前と同じくらい。backfill は11月上旬から10/24ごろに前倒し。
 - 2026-10-04 出走表の取得を JSJ002（開催ごとに1回）に切り替えた（オーナー承認）。サイトへのアクセスが約4割減る。GitHub 調査で知り、自分たちで確かめた。
   並び（ライン）の収集は、ほかの投票サイトからも取れるので急がない（オーナー判断）。
@@ -408,7 +415,10 @@ infra/blog-repo/    ブログリポジトリ（keirin-blog）に置くファイ�
 - [x] テスト記事で確認（2026-10-03）: PR で下書きとプレビュー URL、Fotolife への画像アップロード、署名つきの状態コミット、更新、`draft = true` でマージしても下書きのまま。
   公開（`draft = false`）は、最初の本番記事で初めて通る。最初の実行は Fotolife が 403 を返したが、再実行で成功した（API キーを登録した直後だったため、一時的なものと判断）
 - [x] レーティングの計算と評価のコマンド（`rating.py`）
-- [ ] レーティングを評価する。設計は [docs/rating.md](docs/rating.md) の「評価の設計」（2026-12-31、集計の前に書いた）。補正得点と公式の得点の両方に勝てば、ビューアに列を足す
+- [x] レーティングの評価（2026-12-31。[docs/rating.md](docs/rating.md)）。補正得点に勝たなかったので、ビューアに列は足さない
+- [ ] レーティングを予想の特徴に入れて比べる（補正得点と合わせると良くなったため。別に設計する）
+- [ ] レーティング: G3 以上では補正得点より良かった（+0.38 ポイント、後付けの分け方）。新しいデータがたまったら確かめ直す
+- [ ] keirin-research の RULE-003 の「補正の効果そのものが小さい」を、補正得点と公式の得点の比較（+0.56 ポイント）に合わせて直す（下書きを見せてから）
 - [x] 補正ロジック（`score.py`）、評価と Δ 推定のコマンド
 - [x] 出走表ビューア（`keirin.viewer`、Streamlit）。収集済みの日は CSV から（結果つき）、未収集の日は keirin.jp から取得して、補正得点を表示する
 - [ ] Streamlit Community Cloud へのデプロイ（オーナーがアプリを作成する。手順は docs/deploy-streamlit.md）
