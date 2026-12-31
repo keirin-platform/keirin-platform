@@ -1,4 +1,5 @@
-"""Do the corrected score and the rating make the prediction better? See docs/prediction.md.
+"""Do the corrected score, the rating and the form in the meeting make the prediction better?
+See docs/prediction.md.
 
 The model of 2026 read the official score. Two groups of features are tried on top of it
 (`predict.STRENGTHS`, adopted on 2027-01-01): the correction of the score for class changes,
@@ -6,6 +7,10 @@ then the rating of who beat whom. The rating is judged on top of the correction 
 adopted, so it gets no credit for what the corrected score already says. Every model is fitted
 on the days before the races it predicts, and a race only reads the ratings of its Monday
 (`rating.monday`).
+
+`form_summary` then tries how the riders did earlier in the meeting (form.py, `predict.FORM`)
+on top of the model that has both, for the men and for the girls apart (adopted for both on
+2027-01-01).
 
 Every output is an aggregate: no rider ids or names leave this module.
 """
@@ -16,16 +21,21 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from unicodedata import normalize
 
 import numpy as np
 
 from keirin import predict, rating, rating_eval
-from keirin.predict import CARD_AND_LINES, FEATURES, STRENGTHS, Race, Scored
+from keirin.predict import CARD_AND_LINES, FEATURES, FORM, STRENGTHS, Race, Scored
 from keirin.score import History, window_start
 
 # Win log loss per race; decided before the evaluation (docs/prediction.md)
-PRACTICAL = {"adjust": 0.001, "rating": 0.002}
+PRACTICAL = {"adjust": 0.001, "rating": 0.002, "form": 0.001}
 VARIANTS = predict.variants(STRENGTHS, CARD_AND_LINES)  # base, adjust, rating, adjust+rating
+WITH_FORM = {  # base, form
+    "men": predict.variants(FORM, CARD_AND_LINES + tuple(f for g in STRENGTHS.values() for f in g)),
+    "girls": predict.variants(FORM, CARD_AND_LINES),
+}
 AVERAGE = "adjust+average"  # adjust+rating with every opponent taken as the average of the tier
 TOP_GRADES = ("GP", "G1", "G2", "G3")
 TERM_MONTHS = (1, 2, 3, 7, 8, 9)  # the score window still holds races of the term before
@@ -34,16 +44,18 @@ CHUNK_DAYS = 30
 Weekly = dict[date, dict[str, float]]
 
 
-def weekly_ratings(data_dir: Path, start: date, end: date, *, jobs: int) -> tuple[Weekly, Weekly]:
+def weekly_ratings(
+    data_dir: Path, start: date, end: date, *, jobs: int, average: bool = True
+) -> tuple[Weekly, Weekly]:
     """Monday -> rider -> rating for the races of start <= day < end, and the same with every
-    opponent taken as an average rider of the tier."""
+    opponent taken as an average rider of the tier (no riders without `average`)."""
     table = rating.order_table(rating.load_orders(data_dir))
     first, last = rating.monday(start), rating.monday(end - timedelta(days=1))
     days = list(range(first.toordinal(), last.toordinal() + 1, 7))
     setting = rating_eval.Setting(
         rating.DEFAULT_HALF_LIFE, rating.DEFAULT_PLACES, rating.DEFAULT_PRIOR
     )
-    [fits] = rating_eval.fit_days(table, days, [setting], jobs=jobs, average=True)
+    [fits] = rating_eval.fit_days(table, days, [setting], jobs=jobs, average=average)
     return tuple(
         {
             date.fromordinal(day): {
@@ -180,6 +192,59 @@ def summarise(
         "check": checked["variants"],
         "calibration": base["calibration"],
     }
+
+
+def form_segments(races: list[Race]) -> dict[str, np.ndarray]:
+    """Races to look at apart (never judged)."""
+    names = [normalize("NFKC", r.race_class) for r in races]
+    semi = np.array(["準決" in n for n in names])
+    earlier, at = np.array([r.earlier for r in races]), FEATURES.index("fell")
+    return {
+        "first_day": earlier == 0,
+        "later_days": earlier > 0,
+        "second_day": earlier == 1,
+        "third_day_on": earlier > 1,
+        "semifinals": semi,
+        "finals": np.array(["決勝" in n for n in names]) & ~semi,
+        "after_a_fall": np.array([bool(r.x[:, at].any()) for r in races]),
+        "g3_up": np.isin([r.grade for r in races], TOP_GRADES),
+    }
+
+
+def form_summary(
+    data_dir: Path,
+    *,
+    test: tuple[date, date],
+    days: int,
+    step: int,
+    min_races: int,
+    jobs: int,
+    n_boot: int,
+    new_from: date | None = None,
+) -> dict[str, Any]:
+    """`test` is (first day, last day), predicted from the `days` before."""
+    first, end = test[0] - timedelta(days=days), test[1] + timedelta(days=1)
+    ratings, _ = weekly_ratings(data_dir, first, end, jobs=jobs, average=False)
+    [races] = load_races(data_dir, first, end, [ratings], jobs=jobs)
+    out = {}
+    for name, groups in (("men", ("A", "S")), ("girls", ("L",))):
+        scored = predict.walk_forward(
+            races, test[0], end, columns=WITH_FORM[name], groups=groups,
+            days=days, step=step, min_races=min_races, jobs=jobs,
+        )  # fmt: skip
+        if not scored:
+            continue
+        segments = form_segments([s.race for s in scored])
+        compared = predict.compare(scored, new_from=new_from, segments=segments, n_boot=n_boot)
+        out[name] = {
+            "races": compared["races"],
+            "decision": judge(compared["variants"], "form", PRACTICAL["form"], None),
+            "variants": compared["variants"],
+            "calibration": compared["calibration"],
+        }
+    if not out:
+        raise ValueError("no race could be predicted from the days before")
+    return out
 
 
 def strength_summary(

@@ -15,17 +15,18 @@ riders' regions (`lines.guess_formation`). Girls' keirin has no lines: every
 rider of an L級 race rides alone.
 
 The men's models also read how the score is corrected for a class change (score.py) and
-the rating of who beat whom (rating.py), taken on the Monday before the race.
+the rating of who beat whom (rating.py), taken on the Monday before the race. Every model
+reads how the riders did on the earlier days of the meeting (form.py).
 
 A fit uses DEFAULT_FEATURES. `walk_forward` and `compare` score groups of features against
 the model without them on later days: the four groups of line features of 2026-11-17
-(CANDIDATES, `keirin predict-compare`) and the correction and the rating of 2027-01-01
-(STRENGTHS, `keirin predict-strength`) were adopted that way.
+(CANDIDATES, `keirin predict-compare`), the correction and the rating (STRENGTHS, `keirin
+predict-strength`) and the form (FORM, `keirin predict-form`) of 2027-01-01 were adopted
+that way.
 """
 
 from __future__ import annotations
 
-import csv
 import itertools
 import logging
 import math
@@ -41,10 +42,10 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from keirin import rating
+from keirin import form, rating
 from keirin.lines import Formation, guess_formation
 from keirin.score import History, window_start
-from keirin.storage import table_path
+from keirin.storage import is_scratched, read_rows, table_path
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,8 @@ CARD_FEATURES = (
     "prev_s",  # S級 in the previous term
     "adjust",  # corrected score - score (昇降級の補正), minus the race average
     "rating",  # rating of the week (rating.py), minus the race average (missing: the lowest)
+    "form",  # how the rider did earlier in the meeting (form.py), minus the race average
+    "fell",  # had a race without a place earlier in the meeting
 )
 LINE_FEATURES = (
     "second",  # 番手
@@ -87,6 +90,8 @@ LINE_FEATURES = (
     "third_x_head_adjust",
     "second_x_head_rating",
     "third_x_head_rating",
+    "second_x_head_form",  # ... x the line leader's form
+    "third_x_head_form",
 )
 FEATURES = CARD_FEATURES + LINE_FEATURES
 KC, KL = len(CARD_FEATURES), len(LINE_FEATURES)
@@ -106,6 +111,9 @@ STRENGTHS = {  # groups of men's features, adopted on 2027-01-01 (`keirin predic
     "adjust": ("adjust", "second_x_head_adjust", "third_x_head_adjust"),
     "rating": ("rating", "second_x_head_rating", "third_x_head_rating"),
 }
+FORM = {  # adopted on 2027-01-01 for the men and the girls (`keirin predict-form`)
+    "form": ("form", "fell", "second_x_head_form", "third_x_head_form"),
+}
 FRONT_NEAR = 2  # S counts within this of the largest count as "about the same"
 # Chance to take the S ~ exp(START_CARS[car] + START_COUNT * log1p(S count on the card)), fitted
 # by `keirin front-model` on the S taken in the men's meetings up to 2025-12-21 (front.py)
@@ -114,10 +122,11 @@ START_CARS = {
     9: (0.0, -1.27, -1.30, -1.98, -1.89, -2.09, -1.95, -2.32, -1.81),
 }
 START_COUNT = 1.33
-DEFAULT_FEATURES = FEATURES  # what `fit` uses (the viewer's model)
-CARD_AND_LINES = tuple(  # ... for the girls, and for the men before the groups of STRENGTHS
-    f for f in FEATURES if not any(f in group for group in STRENGTHS.values())
+DEFAULT_FEATURES = FEATURES  # what `fit` uses for the men
+CARD_AND_LINES = tuple(  # the model before the groups of STRENGTHS and FORM
+    f for f in FEATURES if not any(f in g for g in (*STRENGTHS.values(), *FORM.values()))
 )
+GIRLS_FEATURES = CARD_AND_LINES + FORM["form"]  # what `fit` uses for the girls
 BASE_FEATURES = tuple(  # the model before the groups of CANDIDATES as well
     f for f in CARD_AND_LINES if not any(f in group for group in CANDIDATES.values())
 )
@@ -136,11 +145,6 @@ def _num(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def is_scratched(row: dict[str, Any]) -> bool:
-    """The rider is scratched (欠場, 欠車) on the race card. research.py uses it too."""
-    return "欠" in (row.get("notes") or "")
 
 
 # --- features --------------------------------------------------------------------------
@@ -175,7 +179,8 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
 
     `riders` are race card rows (numbers or CSV strings); `by_car` maps a car number to
     its line_no / line_pos / line_size (and contested). Riders missing from it count as 単騎.
-    The rows may carry `adjustment` (score.py) and `rating` (rating.py); 0 everywhere without.
+    The rows may carry `adjustment` (score.py), `rating` (rating.py), `form` and `fell`
+    (form.py); 0 everywhere without.
     """
     col = {name: i for i, name in enumerate(FEATURES)}
     x = np.zeros((len(riders), K))
@@ -197,6 +202,9 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
     if riders:
         x[:, col["adjust"]] = adjust - adjust.mean()
         x[:, col["rating"]] = strength - strength.mean()
+        so_far = np.array([_num(r.get("form")) or 0.0 for r in riders])
+        x[:, col["form"]] = so_far - so_far.mean()
+        x[:, col["fell"]] = [_num(r.get("fell")) or 0.0 for r in riders]
 
     for i, r in enumerate(riders):
 
@@ -241,9 +249,9 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
             continue
         line_no, pos = int(info["line_no"]), int(info["line_pos"])
         head = (
-            x[head_of[line_no], [col["score"], col["adjust"], col["rating"]]]
+            x[head_of[line_no], [col["score"], col["adjust"], col["rating"], col["form"]]]
             if line_no in head_of
-            else np.zeros(3)
+            else np.zeros(4)
         )
         x[i, col["contested"]] = bool(info.get("contested"))
         if pos == 1:
@@ -253,13 +261,15 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
         elif pos == 2:
             x[i, col["second"]] = 1
             x[i, col["second_x_head"]] = head[0]
-            x[i, [col["second_x_head_adjust"], col["second_x_head_rating"]]] = head[1:]
+            for name, value in zip(("adjust", "rating", "form"), head[1:], strict=True):
+                x[i, col[f"second_x_head_{name}"]] = value
             x[i, col["second_size"]] = size - 2
             x[i, col["second_x_head_back"]] = head_back.get(line_no, 0.0)
         else:
             x[i, col["third_plus"]] = 1
             x[i, col["third_x_head"]] = head[0]
-            x[i, [col["third_x_head_adjust"], col["third_x_head_rating"]]] = head[1:]
+            for name, value in zip(("adjust", "rating", "form"), head[1:], strict=True):
+                x[i, col[f"third_x_head_{name}"]] = value
             if pos == 3:
                 x[i, col["third_size"]] = size - 3
             else:
@@ -440,6 +450,8 @@ class Race:
     order: tuple[int, ...]  # rows of the 1st, 2nd and 3rd
     day: date | None
     grade: str = ""  # of the meeting
+    race_class: str = ""
+    earlier: int = 0  # days of the meeting before this one
 
 
 @dataclass
@@ -498,7 +510,7 @@ def fit(
     for group, members in sorted(groups.items()):
         if len(members) < min_races:
             continue
-        default = CARD_AND_LINES if group == "L" else DEFAULT_FEATURES
+        default = GIRLS_FEATURES if group == "L" else DEFAULT_FEATURES
         keep = np.array([f in (default if columns is None else columns) for f in FEATURES])
         x, mask, order = _pack(members, keep)
         start = init.params[group].copy() if init and group in init.params else np.zeros(N_PARAMS)
@@ -529,14 +541,6 @@ def fit(
 # --- training data -----------------------------------------------------------------------
 
 
-def read_rows(path: Path) -> list[dict[str, str]]:
-    """Rows of a collected CSV table (empty when the file is missing)."""
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8") as f:
-        return list(csv.DictReader(f))
-
-
 def recent_start(data_dir: Path, days: int) -> date | None:
     """First day of the latest `days` days of collected data (None without data)."""
     files = sorted((data_dir / "tables" / "entries").glob("*/*.csv"))
@@ -560,21 +564,39 @@ def load_races(
     """Collected races of start <= day < end with a full card and at least three placed.
 
     `history` fills the correction of the scores and `ratings` (Monday -> racer_id -> rating,
-    from the races before that Monday) the ratings; the features are 0 without them.
+    from the races before that Monday) the ratings and the form in the meeting; the features
+    are 0 without them.
     """
+    meetings = form.Meetings()
     out = []
     for path in sorted((data_dir / "tables" / "entries").glob("*/*.csv")):
         day = date.fromisoformat(path.stem)
-        if (start and day < start) or (end and day >= end):
+        if end and day >= end:
+            continue
+        early = start is not None and day < start  # read for the form in its meetings only
+        if early and (ratings is None or (start - day).days > form.LONGEST):
+            continue
+        held = read_rows(table_path(data_dir, "meetings", day))
+        meetings.open(day, held)
+        races: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+        for r in read_rows(path):
+            races[(r["venue_code"], r["race_no"])].append(r)
+        before = {m["venue_code"]: meetings.earlier(m["venue_code"]) for m in held}
+        before = {venue: (days, list(run)) for venue, (days, run) in before.items()}
+        for (venue, _), rows in races.items():
+            meetings.add(venue, form.places_of(rows))
+        if early:
             continue
         classes = {
             (r["venue_code"], r["race_no"]): r["race_class"]
             for r in read_rows(table_path(data_dir, "races", day))
         }
-        grades = {
-            m["venue_code"]: m["grade"] for m in read_rows(table_path(data_dir, "meetings", day))
-        }
+        grades = {m["venue_code"]: m["grade"] for m in held}
         rating_of = (ratings or {}).get(rating.monday(day), {})
+        forms = {
+            venue: form.totals(run, rating_of) if rating_of else {}
+            for venue, (_, run) in before.items()
+        }
         formations: dict[tuple[str, str], dict[int, dict[str, Any]]] = defaultdict(dict)
         for r in read_rows(table_path(data_dir, "lines", day)):
             formations[(r["venue_code"], r["race_no"])][int(r["car_no"])] = {
@@ -582,9 +604,6 @@ def load_races(
                 "line_pos": int(r["line_pos"]),
                 "line_size": int(r["line_size"]),
             }  # close_gaps works out the contests from the shared places
-        races: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
-        for r in read_rows(path):
-            races[(r["venue_code"], r["race_no"])].append(r)
         for key in sorted(races, key=lambda k: (k[0], int(k[1]))):
             group = group_of(classes.get(key))
             riders = [r for r in races[key] if not is_scratched(r)]
@@ -605,16 +624,28 @@ def load_races(
             else:
                 by_car = _by_car(guess_formation([_guess_input(r) for r in riders]))
             order = tuple(i for _, _, i in placed[:3])
-            cards = [
-                {
-                    **r,
-                    "adjustment": _adjustment(history, r, day) if history else None,
-                    "rating": rating_of.get(r["racer_id"]),
-                }
-                for r in riders
-            ]
+            cards = []
+            for r in riders:
+                so_far, fell = forms.get(key[0], {}).get(r["racer_id"], (0.0, 0.0))
+                cards.append(
+                    {
+                        **r,
+                        "adjustment": _adjustment(history, r, day) if history else None,
+                        "rating": rating_of.get(r["racer_id"]),
+                        "form": so_far,
+                        "fell": fell,
+                    }
+                )
             out.append(
-                Race(group, feature_matrix(cards, by_car), order, day, grades.get(key[0], ""))
+                Race(
+                    group,
+                    feature_matrix(cards, by_car),
+                    order,
+                    day,
+                    grades.get(key[0], ""),
+                    classes[key],
+                    before.get(key[0], (0, []))[0],
+                )
             )
     return out
 
@@ -1043,16 +1074,24 @@ def predict_race(
     rows: list[dict[str, Any]],
     by_car: dict[int, dict[str, Any]] | None,
     day: date | None = None,
+    earlier: list[form.Places] | None = None,
 ) -> Prediction | None:
     """Probabilities for a race card; None when the race's group has no model.
 
-    `day` picks the ratings of the riders (default: the latest ones of the model).
+    `day` picks the ratings of the riders (default: the latest ones of the model) and
+    `earlier` holds the races of the meeting before that day (form.py; none on the first).
     """
     group = group_of(race_class)
     if group is None or group not in model.params:
         return None
     ratings = model.ratings_on(day)
-    riders = [{**r, "rating": ratings.get(r.get("racer_id"))} for r in rows if not is_scratched(r)]
+    forms = form.totals(earlier or [], ratings)
+    riders = []
+    for r in rows:
+        if not is_scratched(r):
+            so_far, fell = forms.get(r.get("racer_id"), (0.0, 0.0))
+            rated = ratings.get(r.get("racer_id"))
+            riders.append({**r, "rating": rated, "form": so_far, "fell": fell})
     if len(riders) < 2:
         return None
     scratched = sorted(int(r["car_no"]) for r in rows if is_scratched(r))

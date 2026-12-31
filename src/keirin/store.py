@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
+from keirin import form
 from keirin.lines import Formation, formation_of, from_ninfo, read_captures
 from keirin.parse import TIME_SLOTS, card_entries, meeting_race_cards, race_result
 from keirin.score import History
@@ -176,6 +177,13 @@ class Store:
         _rank(rows, "corrected", "rank_corrected")
         return meeting, race, rows
 
+    def earlier_races(self, day: date, venue_code: str) -> list[form.Places]:
+        """The races of the meeting before `day`, for the prediction. The cards of an
+        uncollected day list them (the request `card` has already made)."""
+        if self.is_collected(day):
+            return form.table_races(self.data_dir, day, venue_code)
+        return form.card_races(list(self._meeting_cards(self.meeting(day, venue_code)).values()))
+
     # --- race result -----------------------------------------------------------------
 
     def result(self, day: date, venue_code: str, race_no: int) -> Row | None:
@@ -247,13 +255,14 @@ class Store:
             None,
         )  # fmt: skip
 
+    def _meeting_cards(self, meeting: Row) -> dict[int, Row]:
+        """JSJ002 returns the cards of every race of the meeting. Ask with the first race's
+        token so that all races of a meeting share one cached request."""
+        return meeting_race_cards(self._live("JSJ002", encp=self._race_token(meeting, 1)))
+
     def _live_card(self, meeting: Row, race_no: int) -> list[Row]:
         summary = self._live_summary(meeting, race_no)
-        # JSJ002 returns the cards of every race of the meeting. Ask with the first race's
-        # token so that all races of a meeting share one cached request.
-        card = meeting_race_cards(self._live("JSJ002", encp=self._race_token(meeting, 1))).get(
-            race_no
-        )
+        card = self._meeting_cards(meeting).get(race_no)
         if card is None:
             card = self._live("JSJ006", encp=self._race_token(meeting, race_no))
         # Scratched riders stay on the card, marked "(欠場)" in the list or on the card.

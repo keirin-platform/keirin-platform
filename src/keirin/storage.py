@@ -28,6 +28,19 @@ def table_path(data_dir: Path, table: str, day: date) -> Path:
     return data_dir / "tables" / table / f"{day:%Y}" / f"{day.isoformat()}.csv"
 
 
+def read_rows(path: Path) -> list[dict[str, str]]:
+    """Rows of a collected CSV table (empty when the file is missing)."""
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def is_scratched(row: dict[str, Any]) -> bool:
+    """The rider is scratched (欠場, 欠車) on the race card (a row of the entries table)."""
+    return "欠" in (row.get("notes") or "")
+
+
 def write_raw(data_dir: Path, bundle: dict[str, Any]) -> Path:
     path = raw_path(data_dir, date.fromisoformat(bundle["date"]))
     path.parent.mkdir(parents=True, exist_ok=True)

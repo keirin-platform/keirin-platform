@@ -15,6 +15,12 @@ from keirin.viewer import render
 client = FakeClient()
 client.responses[("JSJ001", MEETING_ENC)]["C0201data"]["C0201race"] = [{"encParaR": race_enc(1)}]
 client.responses[("JSJ006", race_enc(1))]["sensyuTypeInfo"][0]["kyuhan"] = "S2"
+if os.environ.get("KEIRIN_TEST_SECOND_DAY"):  # car 2 won on the first day, car 1 was second
+    riders = client.responses[("JSJ006", race_enc(1))]["sensyuTypeInfo"]
+    for rider, place in zip(riders, ("2", "1"), strict=True):
+        rider["konResultInfoSubData"] = {
+            "resultInfoSubData": [{"imgTyakuiName": place, "kkrParameter": "first"}]
+        }
 if os.environ.get("KEIRIN_TEST_NINFO"):
     client.responses[("JSJ017", MEETING_ENC)]["rInfo"][0].update(
         {
@@ -34,9 +40,10 @@ if os.environ.get("KEIRIN_TEST_FAIL"):
         raise KeirinApiError(f"{type_}: HTTP 403")
 
     client.get = failing_get
-# A prediction model that weighs the score only (the fake race is Ａ級).
+# A prediction model that weighs the score and the form only (the fake race is Ａ級).
 params = np.zeros(N_PARAMS)
 params[CARD_FEATURES.index("score")] = 1.0
+params[CARD_FEATURES.index("form")] = 1.0
 model = (
     None if os.environ.get("KEIRIN_TEST_NO_MODEL") else Model({"A": params}, {"A": 1}, None, None)
 )

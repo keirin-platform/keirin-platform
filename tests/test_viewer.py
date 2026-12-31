@@ -136,6 +136,17 @@ def test_prediction_uses_the_published_formation(tmp_path, monkeypatch):
     assert not any("府県" in c.value for c in at.caption)
 
 
+def test_prediction_reads_the_days_before_from_the_card(tmp_path, monkeypatch):
+    first = run_app(tmp_path, monkeypatch)
+    assert not any("今開催" in c.value for c in first.caption)
+    monkeypatch.setenv("KEIRIN_TEST_SECOND_DAY", "1")
+    at = run_app(tmp_path, monkeypatch)
+    frame = prediction_frame(at)
+    win = dict(zip(frame["車"], frame["1着"], strict=True))
+    assert win[2] / win[1] == pytest.approx(math.e)  # same score, forms of +0.5 and -0.5
+    assert any("今開催の前の日までの着順" in c.value for c in at.caption)
+
+
 def test_prediction_shows_the_finish_after_the_race(tmp_path, monkeypatch):
     monkeypatch.setenv("KEIRIN_TEST_FINISHED", "1")
     at = run_app(tmp_path, monkeypatch)

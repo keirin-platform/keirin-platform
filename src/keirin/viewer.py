@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from keirin import predict
+from keirin import form, predict
 from keirin.client import KeirinApiError, KeirinClient
 from keirin.lines import position_label
 from keirin.multiview import Windows, render_multiview
@@ -219,6 +219,7 @@ def render(
         if race_no is None:
             return
         meeting, race, rows = _fetch(store, day, "出走表", store.card, day, venue, race_no)
+        earlier = _fetch(store, day, "出走表", store.earlier_races, day, venue)
     except NotFound as e:
         st.error(f"表示できませんでした: {e}")
         return
@@ -253,7 +254,9 @@ def render(
         else:
             _render_result(result, rows)
     with tab_prediction:  # last: the model may still have to be fitted
-        _render_prediction(model, race, rows, formation, result, day, store.is_collected(day))
+        _render_prediction(
+            model, race, rows, formation, result, day, earlier, store.is_collected(day)
+        )
     st.caption("データ出典: KEIRIN.JP（個人利用）。補正得点と予想の確率は推定値です。")
 
 
@@ -381,6 +384,7 @@ def _render_prediction(
     formation: dict | None,
     result: dict | None,
     day: date,
+    earlier: list[form.Places],
     collected: bool,
 ) -> None:
     try:
@@ -393,7 +397,7 @@ def _render_prediction(
         st.info("予想モデルを学習できるデータがまだありません。")
         return
     prediction = predict.predict_race(
-        model, race["race_class"], rows, (formation or {}).get("by_car"), day
+        model, race["race_class"], rows, (formation or {}).get("by_car"), day, earlier
     )
     if prediction is None:
         st.info(
@@ -424,6 +428,8 @@ def _render_prediction(
         lines = "並びが未公開なので、府県（地区）から推定した並びで計算しています。"
     else:
         lines = "並びは上の並びで計算しています。"
+    if earlier:
+        seen += "、今開催の前の日までの着順"
     notes = [
         f"Plackett–Luce モデル（{seen}）による推定値。"
         f"学習: {period}{GROUP_NAMES[prediction.group]} {model.races[prediction.group]:,} レース。",

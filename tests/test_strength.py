@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from test_predict import COL, dated, full_card, matrix, params, simulate, write_day
 
-from keirin import cli, predict, strength
+from keirin import cli, predict, storage, strength
 from keirin.predict import Race
 
 FIRST = date(2026, 3, 2)  # a Monday
@@ -158,3 +158,49 @@ def test_predict_strength_command(tmp_path, capsys):
     assert result["decisions"]["rating"]["against"] == "base"
     assert result["against_base"]["men"]["rating"]["log_loss"]["change"] < -0.05
     assert "000001" not in out  # aggregates only
+
+
+def write_meetings(data_dir, meetings: int, seed: int = 0) -> None:
+    """Two-day meetings of A級 riders of equal strength, each with a form that lasts the
+    meeting: only the first day tells who will do well on the second."""
+    rng = np.random.default_rng(seed)
+    for m in range(meetings):
+        riders = rng.permutation(np.arange(1, 71))
+        form = dict(zip(riders, rng.normal(0, 1.5, len(riders)), strict=True))
+        for k in range(2):
+            day = FIRST + timedelta(days=2 * m + k)
+            key = {"date": day.isoformat(), "venue_code": "11"}
+            entries = []
+            for no, field in enumerate(rng.permutation(riders).reshape(10, 7), start=1):
+                luck = [-form[i] + rng.gumbel() for i in field]
+                finish = np.argsort(np.argsort(luck)) + 1
+                entries += [
+                    {**key, "race_no": no, **full_card(car, 85.0, int(p), racer_id=f"{i:06d}")}
+                    for car, (i, p) in enumerate(zip(field, finish, strict=True), start=1)
+                ]
+            races = [
+                {**key, "race_no": no, "race_class": "Ａ級決勝" if k else "Ａ級予選", "entries": 7}
+                for no in range(1, 11)
+            ]
+            label = {"day_label": ("初日", "最終日")[k], "grade": "F2"}
+            storage.write_tables(
+                data_dir, day, {"meetings": [{**key, **label}], "races": races, "entries": entries}
+            )
+
+
+def test_predict_form_command(tmp_path, capsys):
+    write_meetings(tmp_path, meetings=20)
+    day = [(FIRST + timedelta(days=d)).isoformat() for d in range(40)]
+    argv = ["predict-form", "--date", day[24], "--to", day[39], "--days", "24", "--step", "8",
+            "--min-races", "50", "--boot", "100", "--jobs", "2",
+            "--data-dir", str(tmp_path)]  # fmt: skip
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    assert "girls" not in result and "000001" not in out
+    men = result["men"]
+    assert men["races"]["men"] == 160 and men["races"]["later_days"] == men["races"]["finals"] == 80
+    assert men["races"]["semifinals"] == men["races"]["third_day_on"] == 0
+    change = {s: v["form"]["log_loss"]["change"] for s, v in men["variants"].items() if v}
+    assert men["decision"]["decision"] == "入れる" and change["later_days"] < -0.1
+    assert change["first_day"] == pytest.approx(0, abs=0.02)  # nothing to read yet
