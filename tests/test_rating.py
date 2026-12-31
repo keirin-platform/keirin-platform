@@ -5,7 +5,7 @@ import pytest
 from test_score import write_entries
 
 from keirin import rating
-from keirin.rating import RaceOrder, fit, load_orders
+from keirin.rating import RaceOrder, fit, load_orders, monday, weekly
 
 AS_OF = date(2026, 6, 1)
 
@@ -154,3 +154,37 @@ def test_a_table_of_orders_gives_the_same_fit():
     a, b = fit(orders, AS_OF), fit(rating.order_table(orders), AS_OF, init={"r0": 1.0})
     assert a.theta == pytest.approx(b.theta, abs=1e-3)
     assert a.weight == pytest.approx(b.weight)
+
+
+def test_monday():
+    assert monday(date(2026, 9, 7)) == date(2026, 9, 7)
+    assert monday(date(2026, 9, 13)) == date(2026, 9, 7)
+
+
+def test_weekly_reads_only_the_races_before_each_monday(tmp_path):
+    day = date(2026, 9, 1)  # a Tuesday
+    for k in range(20):  # rider 1 wins until 9/13, rider 2 from 9/14 on
+        later = day + timedelta(days=k) >= date(2026, 9, 14)
+        write_entries(tmp_path, day + timedelta(days=k), [
+            {"racer_id": "000001", "race_no": 1, "finish_pos": 2 if later else 1, "class": "A1"},
+            {"racer_id": "000002", "race_no": 1, "finish_pos": 1 if later else 2, "class": "A1"},
+        ])  # fmt: skip
+    out = weekly(tmp_path, date(2026, 9, 9), date(2026, 9, 21))
+    assert list(out) == [date(2026, 9, 7), date(2026, 9, 14), date(2026, 9, 21)]
+    orders = load_orders(tmp_path)
+    for as_of, theta in out.items():
+        alone = fit([o for o in orders if o.date < as_of], as_of).theta
+        assert theta == pytest.approx(alone, abs=0.02)  # it stops early, see `weekly`
+    lead = [t["000001"] - t["000002"] for t in out.values()]
+    assert lead[1] > lead[0] > 0 and lead[2] < lead[1]
+
+
+def test_weekly_reads_no_race_older_than_the_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(rating, "HISTORY_DAYS", 30)
+    for day in (date(2026, 7, 1), date(2026, 9, 1)):
+        write_entries(tmp_path, day, [
+            {"racer_id": f"{day.month:06d}", "race_no": 1, "finish_pos": 1, "class": "A1"},
+            {"racer_id": "000002", "race_no": 1, "finish_pos": 2, "class": "A1"},
+        ])  # fmt: skip
+    [theta] = weekly(tmp_path, date(2026, 9, 7), date(2026, 9, 8)).values()
+    assert set(theta) == {"000009", "000002"}

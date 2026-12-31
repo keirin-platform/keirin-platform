@@ -148,6 +148,7 @@ class History:
     def __init__(self, races: dict[str, list[Race]], days: set[date]) -> None:
         self._races = races
         self.days = days
+        self._covered: dict[tuple[date, date], bool] = {}  # asked again for every rider of a day
 
     @classmethod
     def from_tables(cls, data_dir: Path, since: date | None = None) -> History:
@@ -175,12 +176,10 @@ class History:
 
     def covers(self, start: date, end: date) -> bool:
         """True when every day in [start, end) has been collected."""
-        day = start
-        while day < end:
-            if day not in self.days:
-                return False
-            day += timedelta(days=1)
-        return True
+        if (start, end) not in self._covered:
+            days = (start + timedelta(days=k) for k in range((end - start).days))
+            self._covered[start, end] = all(day in self.days for day in days)
+        return self._covered[start, end]
 
     def correct(
         self,
