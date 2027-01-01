@@ -30,6 +30,7 @@ from keirin import (
     research,
     storage,
     strength,
+    upper,
     weather,
     youtube,
 )
@@ -293,6 +294,28 @@ def cmd_predict_linkage(args: argparse.Namespace) -> int:
         "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
         "training_days": args.days,
         "step_days": args.step,
+        **summary,
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_predict_upper(args: argparse.Namespace) -> int:
+    summary = upper.upper_summary(
+        args.data_dir,
+        test=(args.date, args.to),
+        days=args.days,
+        step=args.step,
+        min_races=args.min_races,
+        jobs=args.jobs,
+        n_boot=args.boot,
+        new_from=args.new_from,
+    )
+    result = {
+        "period": {"from": args.date.isoformat(), "to": args.to.isoformat()},
+        "training_days": args.days,
+        "step_days": args.step,
+        "added_features": upper.ADDED,
         **summary,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -689,6 +712,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_predict_linkage)
+
+    p = sub.add_parser(
+        "predict-upper",
+        help="score what is different in finals and special races on later days (JSON)",
+    )
+    p.add_argument("--date", type=date.fromisoformat, required=True, help="first day to predict")
+    p.add_argument("--to", type=date.fromisoformat, required=True, help="last day (inclusive)")
+    p.add_argument(
+        "--days", type=int, default=predict.TRAINING_DAYS, help="fit on this many days before"
+    )
+    p.add_argument("--step", type=int, default=14, help="refit every this many days")
+    p.add_argument("--new-from", type=date.fromisoformat, help="also score the days from this one")
+    p.add_argument("--jobs", type=int, default=4, help="processes at a time")
+    p.add_argument("--min-races", type=int, default=predict.MIN_RACES, help="per group")
+    p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_predict_upper)
 
     p = sub.add_parser(
         "front-model",

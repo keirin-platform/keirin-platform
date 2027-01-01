@@ -15,6 +15,7 @@ their own; the prediction never reads it.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -63,9 +64,10 @@ class Batch:
 
 
 def pack(races: list[tuple[np.ndarray, Lines]]) -> Batch:
+    """Columns after FEATURES (upper.py adds some) count as features of the line."""
     width = max(len(x) for x, _ in races)
     shape = (len(races), width)
-    x, mask = np.zeros((*shape, K)), np.zeros(shape, bool)
+    x, mask = np.zeros((*shape, races[0][0].shape[1])), np.zeros(shape, bool)
     line, pos, size = np.full(shape, -1), np.zeros(shape, int), np.zeros(shape, int)
     for i, (features, lines) in enumerate(races):
         n = len(features)
@@ -422,6 +424,39 @@ class LinkedRace:
     shuffled: float  # pairs in the top 3 minus those of "base", the riders shuffled over the lines
 
 
+def linked_races(
+    today: list[Race], b: Batch, orders: dict[str, np.ndarray], leads: np.ndarray
+) -> list[LinkedRace]:
+    """The races of `b` with the orders every variant expects; `shuffled` is of the first one."""
+    place = {name: places(o) for name, o in orders.items()}
+    two = {name: same_line_first_two(o, b.line).sum(axis=1) for name, o in orders.items()}
+    rng, out = np.random.default_rng(today[0].day.toordinal()), []
+    for i, r in enumerate(today):
+        n, (first, second, third) = len(r.x), r.order[:3]
+        own = {name: o[i, :n, :n, :n] for name, o in orders.items()}
+        seen = np.zeros((n, n, n))
+        seen[first, second, third] = 1.0
+        pairs, p = line_pairs(r.lines.line, r.lines.pos), rng.permutation(n)
+        false = line_pairs(r.lines.line[p], r.lines.pos[p])
+        out.append(
+            LinkedRace(
+                Scored(r, {name: p[i, :n] for name, p in place.items()}),
+                {
+                    name: -float(np.log(max(o[i, first, second, third], 1e-12)))
+                    for name, o in orders.items()
+                },
+                {name: float(p[i]) for name, p in two.items()},
+                bool(r.lines.line[first] == r.lines.line[second]),
+                leads[i, : r.lines.line.max() + 1],
+                None if r.lead is None else int(r.lines.line[r.lead]),
+                {name: pairs_in_top3(o, pairs) for name, o in own.items()},
+                pairs_in_top3(seen, pairs),
+                float((pairs_in_top3(seen, false) - pairs_in_top3(own[next(iter(own))], false))[0]),
+            )
+        )
+    return out
+
+
 def _score_block(train: list[Race], test: list[Race], min_races: int) -> list[LinkedRace]:
     out = []
     for group in ("A", "S"):
@@ -437,40 +472,22 @@ def _score_block(train: list[Race], test: list[Race], min_races: int) -> list[Li
             n = len(r.x)
             orders["base"][i, :n, :n, :n] = predict.top3_order_probabilities(theta, r.x)
         orders |= {name: m.orders(b) for name, m in models.items()}
-        place = {name: places(o) for name, o in orders.items()}
-        two = {name: same_line_first_two(o, b.line).sum(axis=1) for name, o in orders.items()}
-        leads = models["link+two_stage"].leads(b)
-        rng = np.random.default_rng(today[0].day.toordinal())
-        for i, r in enumerate(today):
-            n, (first, second, third) = len(r.x), r.order[:3]
-            own = {name: o[i, :n, :n, :n] for name, o in orders.items()}
-            seen = np.zeros((n, n, n))
-            seen[first, second, third] = 1.0
-            pairs, p = line_pairs(r.lines.line, r.lines.pos), rng.permutation(n)
-            false = line_pairs(r.lines.line[p], r.lines.pos[p])
-            out.append(
-                LinkedRace(
-                    Scored(r, {name: p[i, :n] for name, p in place.items()}),
-                    {
-                        name: -float(np.log(max(o[i, first, second, third], 1e-12)))
-                        for name, o in orders.items()
-                    },
-                    {name: float(p[i]) for name, p in two.items()},
-                    bool(r.lines.line[first] == r.lines.line[second]),
-                    leads[i, : r.lines.line.max() + 1],
-                    None if r.lead is None else int(r.lines.line[r.lead]),
-                    {name: pairs_in_top3(o, pairs) for name, o in own.items()},
-                    pairs_in_top3(seen, pairs),
-                    float((pairs_in_top3(seen, false) - pairs_in_top3(own["base"], false))[0]),
-                )
-            )
+        out += linked_races(today, b, orders, models["link+two_stage"].leads(b))
     return out
 
 
-def walk_forward(
-    races: list[Race], start: date, end: date, *, days: int, step: int, min_races: int, jobs: int
-) -> list[LinkedRace]:
-    """As `predict.walk_forward`, for the men and the variants of the linkage."""
+def walk_forward[T](
+    races: list[Race],
+    start: date,
+    end: date,
+    *,
+    days: int,
+    step: int,
+    min_races: int,
+    jobs: int,
+    score: Callable[[list[Race], list[Race], int], list[T]] = _score_block,
+) -> list[T]:
+    """As `predict.walk_forward`, for the men; `score` fits a block and predicts the next."""
     men = [r for r in races if r.group in ("A", "S") and r.lines is not None]
     blocks, block = [], start
     while block < end:
@@ -479,15 +496,16 @@ def walk_forward(
         blocks.append((train, [r for r in men if block <= r.day < following]))
         block = following
     if jobs == 1:
-        return [s for b in blocks for s in _score_block(*b, min_races)]
+        return [s for b in blocks for s in score(*b, min_races)]
     with ProcessPoolExecutor(jobs) as pool:
-        waiting = [pool.submit(_score_block, *b, min_races) for b in blocks]
+        waiting = [pool.submit(score, *b, min_races) for b in blocks]
         return [s for w in waiting for s in w.result()]
 
 
-def judge(by_segment: dict[str, dict[str, Any]], variant: str, part: str) -> dict[str, Any]:
-    """入れる / 入れない / 保留 for `part` (docs/prediction.md)."""
-    measure, practical = JUDGED[part]
+def judge(
+    by_segment: dict[str, dict[str, Any]], variant: str, measure: str, practical: float
+) -> dict[str, Any]:
+    """入れる / 入れない / 保留 by the change of `measure` for the men (docs/prediction.md)."""
     men = by_segment["men"][variant]
     groups = {g: by_segment[g][variant][measure] for g in ("A", "S") if by_segment.get(g)}
     entry = men[measure]
@@ -511,7 +529,7 @@ def judge(by_segment: dict[str, dict[str, Any]], variant: str, part: str) -> dic
     }
 
 
-def _linked_measures(races: list[LinkedRace], base: str, n_boot: int) -> dict[str, Any]:
+def linked_measures(races: list[LinkedRace], base: str, n_boot: int) -> dict[str, Any]:
     """The orders and the pairs of a line, which no place of a single rider shows."""
     rng = np.random.default_rng(0)
     names = list(races[0].order_loss)
@@ -546,7 +564,7 @@ def _excess(values: np.ndarray, days: np.ndarray, n_boot: int) -> dict[str, Any]
     }
 
 
-def _pair_measures(races: list[LinkedRace], n_boot: int) -> dict[str, Any]:
+def pair_measures(races: list[LinkedRace], n_boot: int) -> dict[str, Any]:
     """Pairs of a line in the top 3, seen minus expected: what LAW-001 of keirin-research counts,
     against models that know where in the line everybody rides."""
     days = np.array([r.scored.race.day.toordinal() for r in races])
@@ -570,7 +588,7 @@ def _most_backs(race: Race) -> int:
     return int(race.lines.line[best])
 
 
-def _lead_measures(races: list[LinkedRace]) -> dict[str, Any]:
+def lead_measures(races: list[LinkedRace]) -> dict[str, Any]:
     """How the chances to take the B meet who took it."""
     seen = [r for r in races if r.lead_line is not None]
     p = np.concatenate([r.leads for r in seen])
@@ -604,13 +622,13 @@ def summarise(races: list[LinkedRace], *, new_from: date | None, n_boot: int) ->
     }
     options = {"new_from": new_from, "segments": segments, "n_boot": n_boot}
     against = {"base": predict.compare(scored, base="base", **options)}
-    link = judge(against["base"]["variants"], "link", "link")
+    link = judge(against["base"]["variants"], "link", *JUDGED["link"])
     # The lead is judged on top of the link when the link is in.
     on, variant = "base", "two_stage"
     if link["decision"] == "入れる":
         on, variant = "link", "link+two_stage"
         against[on] = predict.compare(scored, base=on, **options)
-    staged = judge(against[on]["variants"], variant, "two_stage")
+    staged = judge(against[on]["variants"], variant, *JUDGED["two_stage"])
     group = np.array([s.race.group for s in scored])
     parts = {"men": np.ones(len(races), bool), "A": group == "A", "S": group == "S"} | {
         k: segments[k] for k in ("longest_2", "longest_3", "longest_4_up", "finals")
@@ -621,9 +639,9 @@ def summarise(races: list[LinkedRace], *, new_from: date | None, n_boot: int) ->
         "decisions": {"link": link, "two_stage": {"against": on, **staged}},
         "against_base": against["base"]["variants"],
         **({"against_link": against["link"]["variants"]} if "link" in against else {}),
-        "linked": {k: _linked_measures(v, "base", n_boot) for k, v in split.items()},
-        "pairs": {k: _pair_measures(v, n_boot) for k, v in split.items()},
-        "lead": {k: _lead_measures(split[k]) for k in ("men", "A", "S") if k in split},
+        "linked": {k: linked_measures(v, "base", n_boot) for k, v in split.items()},
+        "pairs": {k: pair_measures(v, n_boot) for k, v in split.items()},
+        "lead": {k: lead_measures(split[k]) for k in ("men", "A", "S") if k in split},
         "calibration": against["base"]["calibration"],
     }
 

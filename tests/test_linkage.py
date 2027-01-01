@@ -186,9 +186,9 @@ def test_the_lead_is_learned_from_who_took_the_back():
     assert given[0] - given[4] > 0.8  # leading the race against leading a line behind
 
 
-def write_meetings(data_dir, days: int, seed: int = 0) -> None:
-    """A級 races of seven in lines of 3, 2 and 2: the line whose leader has the most B takes
-    it, and the 番手 follows the winner."""
+def write_meetings(data_dir, days: int, seed: int = 0, names=("Ａ級一般",)) -> None:
+    """A級 races (called `names` in turn) of seven in lines of 3, 2 and 2: the line whose leader
+    has the most B takes it, and the 番手 follows the winner."""
     rng = np.random.default_rng(seed)
     where = members(3, 2, 2)
     for d in range(days):
@@ -210,7 +210,8 @@ def write_meetings(data_dir, days: int, seed: int = 0) -> None:
                  bh="B" if i == took else "", racer_id=f"{d % 5 * 7 + i + 1:06d}")}
                 for i in range(7)
             ]  # fmt: skip
-            races.append({**key, "race_no": no, "race_class": "Ａ級一般", "entries": 7})
+            name = names[no % len(names)]
+            races.append({**key, "race_no": no, "race_class": name, "entries": 7})
             formation += [
                 {**key, "race_no": no, "car_no": i + 1, "line_no": int(where.line[i]) + 1,
                  "line_pos": int(where.pos[i]), "line_size": int(where.size[i])}
@@ -302,7 +303,7 @@ def test_judge(top3, win, s, expected):
         "A": {"link": {"brier_top3": entry(-0.001, (-0.002, 0.0))}},
         "S": {"link": {"brier_top3": entry(0.0, s)}},
     }
-    result = linkage.judge(by_segment, "link", "link")
+    result = linkage.judge(by_segment, "link", *linkage.JUDGED["link"])
     assert result["decision"] == expected and result["practical"] == 0.0005
 
 
