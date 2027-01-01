@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 from test_linkage import COL, features, members, write_meetings
-from test_predict import full_card, write_day
+from test_predict import full_card, params, write_day
 from test_strength import FIRST
 
 from keirin import cli, debut, debut_eval, linkage, predict
@@ -53,6 +53,54 @@ def test_the_ordinary_races_of_a_new_rider_are_counted(tmp_path):
     assert debuts.rise("000001", date(2026, 5, 1)) == 0  # not known to be new before that day
     for known in ("000011", "000012", "999999", "", None):
         assert debuts.rise(known, days[0]) == 0
+
+
+def test_nobody_is_raised_in_a_race_among_their_own_class(tmp_path):
+    write_debut(tmp_path, ordinary_days=3)
+    debuts = Debuts.from_tables(tmp_path)
+    new, known = racer(1, 2, "129"), racer(2, 11, "90")
+    day = DAY + timedelta(days=3)
+    assert debuts.rises([new, known, known], day) == [RISE, 0, 0]
+    own = [racer(c, c, "129") for c in (1, 2, 3)]  # with two races, none and none
+    assert debuts.rises(own, day) == [0, 0, 0]
+    assert debuts.rises([{**r, "term": None} for r in own], day)[1:] == [RISE, RISE]
+
+
+def test_the_prediction_raises_the_new_men(tmp_path):
+    """The same features from a card of the viewer as from the tables."""
+    write_debut(tmp_path, ordinary_days=2)
+    day = DAY + timedelta(days=2)
+    rows = [racer(1, 1, "129", 1), racer(2, 11, "90", 2), racer(3, 12, "95", 3)]
+    write_day(tmp_path, day, {("11", 1): ("Ａ級チ予選", rows), ("11", 2): ("Ｌ級ガ予１", rows)})
+    week = {date(2026, 6, 29): {"000001": 0.0, "000011": 0.0, "000012": 0.0}}
+    debuts = Debuts.from_tables(tmp_path)
+    man, girl = predict.load_races(tmp_path, day, ratings=week, debuts=debuts)
+    weights = {g: params(b_rating=1.0, t2=1.0, t3=1.0) for g in ("A", "L")}
+    model = predict.Model(weights, {}, None, None, week, debuts=debuts)
+    card = [{**r, "term": int(r["term"])} for r in rows]  # numbers on a live card
+    for name, race in (("Ａ級チ予選", man), ("Ｌ級ガ予１", girl)):
+        found = predict.predict_race(model, name, card, None, day)
+        np.testing.assert_allclose(
+            found.probs, predict.race_probabilities(weights["A"], race.x), atol=1e-12
+        )
+    up = np.exp(RISE * (1 - 1 / SPAN))  # one race with a place in two days
+    assert predict.predict_race(model, "Ａ級チ予選", card, None, day).probs[0, 0] == pytest.approx(
+        up / (up + 2)
+    )
+    assert girl.x[:, COL["rating"]].tolist() == [0, 0, 0]
+    shown = [
+        predict.predict_race(model, n, card, None, day).new for n in ("Ａ級一般", "Ｌ級ガ予１")
+    ]
+    assert shown == [(1,), ()]
+
+
+def test_the_model_of_the_viewer_knows_the_new_men(tmp_path):
+    write_meetings(tmp_path, days=12)
+    new = [racer(c, 900 + c, "129", c) for c in (1, 2, 3)]
+    write_day(tmp_path, FIRST - timedelta(days=30), {("11", 1): ("Ａ級男ア予", new)})
+    model = linkage.fit_recent(tmp_path, days=12)
+    assert model.debuts.rise("000901", FIRST + timedelta(days=12)) == RISE
+    assert model.debuts.rise("000001", FIRST + timedelta(days=12)) == 0
 
 
 def test_no_tables(tmp_path):

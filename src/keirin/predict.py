@@ -507,6 +507,7 @@ class Model:
     last_day: date | None
     ratings: dict[date, dict[str, float]] = field(default_factory=dict)  # see `rating.weekly`
     linked: dict[str, LinkedModel] = field(default_factory=dict)  # used when the lines are known
+    debuts: Debuts | None = None  # raises the ratings of the new men
 
     def ratings_on(self, day: date | None) -> dict[str, float]:
         """The latest ratings a race of `day` may read (the first ones for an older race)."""
@@ -680,7 +681,7 @@ def load_races(
             took_back = [i for i, r in enumerate(riders) if "B" in (r.get("bh") or "")]
             cards, rise = [], np.zeros(len(riders))
             if debuts is not None and group != "L":
-                rise = np.array([debuts.rise(r["racer_id"], day) for r in riders])
+                rise = np.array(debuts.rises(riders, day))
             for r, up in zip(riders, rise, strict=True):
                 so_far, fell = forms.get(key[0], {}).get(r["racer_id"], (0.0, 0.0))
                 cards.append(
@@ -713,14 +714,21 @@ def load_races(
 
 
 def load_rated_races(
-    data_dir: Path, start: date, end: date, history: History | None = None
+    data_dir: Path,
+    start: date,
+    end: date,
+    history: History | None = None,
+    debuts: Debuts | None = None,
 ) -> tuple[list[Race], dict[date, dict[str, float]]]:
     """The races of start <= day < end with every feature filled, and the weekly ratings
     they read (up to those of `end`, for the races to come)."""
     if history is None:
         history = History.from_tables(data_dir, since=window_start(start))
+    if debuts is None:
+        debuts = Debuts.from_tables(data_dir)
     ratings = rating.weekly(data_dir, start, end)
-    return load_races(data_dir, start, end, history=history, ratings=ratings), ratings
+    races = load_races(data_dir, start, end, history=history, ratings=ratings, debuts=debuts)
+    return races, ratings
 
 
 # --- evaluation ----------------------------------------------------------------------------
@@ -1126,6 +1134,7 @@ class Prediction:
     scratched: list[int]
     no_score: list[int]  # riders without a score (counted 3 below the lowest)
     lines: tuple[LineChance, ...] = ()  # the men's, once the formation is published
+    new: tuple[int, ...] = ()  # riders whose rating was raised after their debut (debut.py)
 
 
 def _line_chances(cars: list[int], where: Lines, seen: LineChances) -> tuple[LineChance, ...]:
@@ -1171,6 +1180,9 @@ def predict_race(
             so_far, fell = forms.get(r.get("racer_id"), (0.0, 0.0))
             rated = ratings.get(r.get("racer_id"))
             riders.append({**r, "rating": rated, "form": so_far, "fell": fell})
+    if model.debuts is not None and group != "L":
+        rises = model.debuts.rises(riders, day)
+        riders = [{**r, "rise": up} for r, up in zip(riders, rises, strict=True)]
     if len(riders) < 2:
         return None
     scratched = sorted(int(r["car_no"]) for r in rows if is_scratched(r))
@@ -1190,4 +1202,5 @@ def predict_race(
     else:
         probs = model.probabilities(group, x)
     no_score = [c for c, r in zip(cars, riders, strict=True) if not (_num(r.get("score")) or 0) > 0]
-    return Prediction(group, cars, probs, lines, guessed, scratched, no_score, chances)
+    new = tuple(c for c, r in zip(cars, riders, strict=True) if r.get("rise"))
+    return Prediction(group, cars, probs, lines, guessed, scratched, no_score, chances, new)

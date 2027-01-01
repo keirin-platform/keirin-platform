@@ -16,12 +16,13 @@ from bisect import bisect_left
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 SPAN = 12  # ordinary races until the rating of a new rider is left alone
 RISE = 2.0  # of the log strength before the first one; fitted on the class of 2025
 
 
-def is_own(terms: list[str]) -> bool:
+def is_own(terms: list[Any]) -> bool:
     """Everybody in the race is of the same class of the school (期別)."""
     return len(terms) >= 3 and bool(terms[0]) and len(set(terms)) == 1
 
@@ -66,5 +67,12 @@ class Debuts:
         return len(days) if day is None else bisect_left(days, day)
 
     def rise(self, racer_id: str | None, day: date | None = None) -> float:
-        """What to add to the rating of the rider in a race of `day`."""
+        """What to add to the rating of the rider in an ordinary race of `day`."""
         return RISE * (1 - self.ordinary(racer_id, day) / SPAN)
+
+    def rises(self, riders: list[dict[str, Any]], day: date | None = None) -> list[float]:
+        """`rise` of every rider of a race; nothing in a race among their own class, where how
+        the class stands against the others does not matter."""
+        if is_own([r.get("term") for r in riders]):
+            return [0.0] * len(riders)
+        return [self.rise(r.get("racer_id"), day) for r in riders]

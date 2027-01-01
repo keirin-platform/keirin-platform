@@ -9,6 +9,7 @@ from conftest import MEETING_ENC, FakeClient, race_enc
 
 from keirin import linkage
 from keirin.client import KeirinApiError
+from keirin.debut import Debuts
 from keirin.predict import CARD_FEATURES, LINE_FEATURES, N_PARAMS, Model
 from keirin.store import CachedClient, Store
 from keirin.viewer import render
@@ -60,6 +61,11 @@ if os.environ.get("KEIRIN_TEST_LINKED"):  # the same weights, with the linkage o
     model = Model(
         {"A": params}, {"A": 1}, None, None, linked={"A": linkage.Linked(weights, choice)}
     )
+
+
+if os.environ.get("KEIRIN_TEST_DEBUT"):  # car 1 raced the riders of his year only, last May
+    params[CARD_FEATURES.index("rating")] = 1.0
+    model.debuts = Debuts({"000001": date(2025, 5, 1)}, {})
 
 
 def load_model():

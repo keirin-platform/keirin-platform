@@ -90,10 +90,10 @@ def load_races(
     ratings: list[Weekly],
     *,
     jobs: int,
-    debuts: Debuts | None = None,
 ) -> list[list[Race]]:
-    """The races of start <= day < end, once per set of ratings (in the same order)."""
-    chunks = []
+    """The races of start <= day < end, once per set of ratings (in the same order), with the
+    ratings of the new men raised as the prediction does (debut.py)."""
+    chunks, debuts = [], Debuts.from_tables(data_dir)
     while start < end:
         following = min(start + timedelta(days=CHUNK_DAYS), end)
         mondays = (rating.monday(start), following)

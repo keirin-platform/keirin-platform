@@ -18,7 +18,7 @@ from unicodedata import normalize
 import numpy as np
 
 from keirin import linkage, predict, strength, upper
-from keirin.debut import RISE, SPAN, Debuts
+from keirin.debut import RISE, SPAN
 from keirin.linkage import LinkedRace
 from keirin.predict import FEATURES, Race
 
@@ -245,9 +245,8 @@ def debut_summary(
 ) -> dict[str, Any]:
     """`test` is (first day, last day), predicted from the `days` before."""
     first, end = test[0] - timedelta(days=days), test[1] + timedelta(days=1)
-    debuts = Debuts.from_tables(data_dir)
     ratings, _ = strength.weekly_ratings(data_dir, first, end, jobs=jobs, average=False)
-    [races] = strength.load_races(data_dir, first, end, [ratings], jobs=jobs, debuts=debuts)
+    [races] = strength.load_races(data_dir, first, end, [ratings], jobs=jobs)
     scored = linkage.walk_forward(
         races, test[0], end, days=days, step=step, min_races=min_races, jobs=jobs,
         score=_score_block,

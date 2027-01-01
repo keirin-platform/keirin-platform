@@ -147,6 +147,17 @@ def test_prediction_reads_the_days_before_from_the_card(tmp_path, monkeypatch):
     assert any("今開催の前の日までの着順" in c.value for c in at.caption)
 
 
+def test_prediction_says_whose_rating_is_raised(tmp_path, monkeypatch):
+    first = run_app(tmp_path, monkeypatch)
+    assert not any("デビューしたばかり" in c.value for c in first.caption)
+    monkeypatch.setenv("KEIRIN_TEST_DEBUT", "1")
+    at = run_app(tmp_path, monkeypatch)
+    frame = prediction_frame(at)
+    win = dict(zip(frame["車"], frame["1着"], strict=True))
+    assert win[1] / win[2] == pytest.approx(math.exp(2))  # the same score, a rise of 2
+    assert any("デビューしたばかりの新人（1番 山田 一郎）" in c.value for c in at.caption)
+
+
 def test_prediction_shows_the_chances_of_the_lines(tmp_path, monkeypatch):
     monkeypatch.setenv("KEIRIN_TEST_LINKED", "1")
     monkeypatch.setenv("KEIRIN_TEST_NINFO", "1")
