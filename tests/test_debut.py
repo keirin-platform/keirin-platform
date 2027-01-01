@@ -185,12 +185,27 @@ def test_new_riders_better_than_their_ratings_are_found():
     assert first["seen"] > first["now"] + 0.05
     assert abs(first["seen"] - first["raised"]) < first["seen"] - first["now"]
     assert result["lead"]["new_riders"]["races"] == 200
+    above = result["above_the_chance"]
+    assert above["decision"] == "正の効果" and above["riders"] == 20 and above["starts"] == 200
+    win, starts = above["now"]["win"], result["by_starts"]
+    for key in ("now", "seen"):  # the same numbers as by the starts, in one
+        total = sum(b["riders"] * b["win"][key] for b in starts) / 200
+        assert win["said" if key == "now" else "seen"] == pytest.approx(total, abs=1e-3)
+    assert win["above"] == pytest.approx(win["seen"] - win["said"], abs=1e-3)
+    assert win["ci95"][0] < win["above"] < win["ci95"][1]
+    assert min(win["halves"]) < win["above"] < max(win["halves"])
+    low, high = above["win_ci95_by_rider"]
+    assert low < win["above"] < high
 
 
 def test_new_riders_as_good_as_their_ratings_are_left_alone():
     scored = linkage.walk_forward(simulate(1600, gain=0.0), START, END, **OPTIONS)
     result = debut_eval.summarise(scored, new_from=None, n_boot=300)
     assert result["decision"]["decision"] == "入れない" and result["decision"]["change"] > 0.03
+    above = result["above_the_chance"]
+    assert above["decision"] != "正の効果" and abs(above["now"]["win"]["above"]) < 0.06
+    # nobody's score says anything here: everyone has the same chance
+    assert above["score"]["win"]["said"] == pytest.approx(1 / 7, abs=0.01)
 
 
 def test_the_rises_are_dealt_to_the_others():
