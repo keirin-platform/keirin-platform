@@ -598,7 +598,9 @@ def test_line_race_cells_of_a_contested_line(tmp_path):
         "contested_head", "contested", "contested", "contested_other",
         "head_3", "second_3", "third_3",
     ]  # fmt: skip
-    assert not race.final and race.back is None
+    assert not race.final and race.back is None and not race.challenge
+    [race] = line_day(tmp_path, "1(23)4/567", seven(), "Ａ級チ決勝")
+    assert race.final and race.challenge
 
 
 def test_line_race_closes_gaps_and_skips_girls(tmp_path):
@@ -694,10 +696,22 @@ def test_summary_decides_the_position_effects():
     assert summary["one_two"] == {"same_line_first_two": 1.0, "same_line_first_three": 1.0}
     assert summary["back_line"]["lines"] == 400 and summary["back_line"]["second_win"] == 1.0
     assert summary["segments"]["A級"]["races"] == 400
-    assert summary["segments"]["S級9車"]["races"] == 0
+    assert summary["segments"]["S級9車"]["races"] == summary["segments"]["チャレンジ"]["races"] == 0
     assert summary["segments"]["オッズパーク"]["decisions"]["solo_top3"]["decision"] == "負の効果"
     text = json.dumps(summary)
     assert "NaN" not in text and "Infinity" not in text
+
+
+def test_summary_tells_the_challenge_races_apart():
+    """The 番手 win the races of the upper classes, the leaders those of チャレンジ."""
+    days = [DAY + timedelta(days=i // 20) for i in range(200)]
+    races = [made("123/45/6/7", (1, 0, 2), day=d, back=0) for d in days]
+    races += [made("123/45/6/7", (0, 1, 2), day=d, back=0, challenge=True) for d in days]
+    parts = research.line_position_summary(races, n_boot=50)["segments"]
+    name = "back_line_second_minus_head_win"
+    values = {k: parts[k]["decisions"][name]["value"] for k in ("A級", "A級1・2班", "チャレンジ")}
+    assert values == {"A級": 0.0, "A級1・2班": 1.0, "チャレンジ": -1.0}
+    assert parts["チャレンジ"]["races"] == parts["A級1・2班"]["races"] == 200
 
 
 def test_summary_without_effects_stays_near_zero():

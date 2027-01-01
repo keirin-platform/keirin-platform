@@ -28,6 +28,7 @@ from scipy.special import logsumexp
 
 from keirin import predict, research, strength
 from keirin.debut import Debuts
+from keirin.newcomers import Newcomers
 from keirin.predict import FEATURES, KC, L2, K, LineChances, Lines, Model, Race, Scored
 from keirin.score import History
 
@@ -613,7 +614,14 @@ def lead_measures(races: list[LinkedRace]) -> dict[str, Any]:
     }
 
 
-def summarise(races: list[LinkedRace], *, new_from: date | None, n_boot: int) -> dict[str, Any]:
+def summarise(
+    races: list[LinkedRace],
+    *,
+    new_from: date | None,
+    n_boot: int,
+    newcomers: Newcomers | None = None,
+) -> dict[str, Any]:
+    """The pairs are counted again without the races of `newcomers` (docs/new-riders-check.md)."""
     scored = [r.scored for r in races]
     segments = strength.form_segments([s.race for s in scored])
     longest = np.array([int(s.race.lines.size.max()) for s in scored])
@@ -636,6 +644,13 @@ def summarise(races: list[LinkedRace], *, new_from: date | None, n_boot: int) ->
         k: segments[k] for k in ("longest_2", "longest_3", "longest_4_up", "finals")
     }
     split = {k: [races[i] for i in np.flatnonzero(m)] for k, m in parts.items() if m.any()}
+    without = {}
+    if newcomers is not None:
+        for name in [k for k in ("men", "A", "S") if k in split]:
+            of = [(r, r.scored.race) for r in split[name]]
+            kept = [r for r, race in of if not newcomers.among(race.riders, race.day)]
+            if kept:
+                without[name] = {"races": len(kept), **pair_measures(kept, n_boot)}
     return {
         "races": against["base"]["races"],
         "decisions": {"link": link, "two_stage": {"against": on, **staged}},
@@ -643,6 +658,7 @@ def summarise(races: list[LinkedRace], *, new_from: date | None, n_boot: int) ->
         **({"against_link": against["link"]["variants"]} if "link" in against else {}),
         "linked": {k: linked_measures(v, "base", n_boot) for k, v in split.items()},
         "pairs": {k: pair_measures(v, n_boot) for k, v in split.items()},
+        "pairs_without_new_riders": without,
         "lead": {k: lead_measures(split[k]) for k in ("men", "A", "S") if k in split},
         "calibration": against["base"]["calibration"],
     }
@@ -666,4 +682,5 @@ def linkage_summary(
     linked = walk_forward(races, test[0], end, days=days, step=step, min_races=min_races, jobs=jobs)
     if not linked:
         raise ValueError("no race could be predicted from the days before")
-    return summarise(linked, new_from=new_from, n_boot=n_boot)
+    new = Newcomers.from_tables(data_dir)
+    return summarise(linked, new_from=new_from, n_boot=n_boot, newcomers=new)

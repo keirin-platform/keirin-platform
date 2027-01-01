@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 from scipy.optimize import check_grad
-from test_predict import full_card
+from test_predict import full_card, write_debut_of
 from test_strength import FIRST
 
 from keirin import cli, lines, linkage, predict, storage
@@ -254,6 +254,7 @@ def test_pairs_of_a_line_in_the_top_three():
 
 def test_predict_linkage_command(tmp_path, capsys):
     write_meetings(tmp_path, days=40)
+    write_debut_of(tmp_path, "000001", FIRST - timedelta(days=30))
     day = [(FIRST + timedelta(days=d)).isoformat() for d in range(40)]
     argv = ["predict-linkage", "--date", day[28], "--to", day[39], "--days", "28", "--step", "6",
             "--min-races", "50", "--boot", "100", "--jobs", "2", "--new-from", day[34],
@@ -273,6 +274,11 @@ def test_predict_linkage_command(tmp_path, capsys):
     assert abs(pairs["link"]["all"]["per_race"]) < pairs["base"]["all"]["per_race"] / 3
     assert abs(pairs["shuffled"]["per_race"]) < 0.15
     assert pairs["seen"][0] == pairs["seen"][1] + pairs["seen"][2]
+    # the rider whose score still counts his race of January rides on two of the twelve days
+    without = result["pairs_without_new_riders"]
+    assert list(without) == ["men", "A"] and without["men"] == without["A"]
+    assert without["men"]["races"] == 120 and without["men"]["seen"][0] < pairs["seen"][0]
+    assert without["men"]["base"]["all"]["decision"] == "正の効果"
     lead = result["lead"]["men"]
     assert 0 < lead["hit_most_backs"] <= 1
     assert lead["races"] == 144 and lead["log_loss"] < lead["log_loss_even"] - 0.3

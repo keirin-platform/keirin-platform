@@ -27,6 +27,18 @@ def is_own(terms: list[Any]) -> bool:
     return len(terms) >= 3 and bool(terms[0]) and len(set(terms)) == 1
 
 
+def by_race(path: Path, names: tuple[str, ...]) -> dict[tuple[str, str], list[tuple[str, ...]]]:
+    """The columns `names` of the riders of every race, (venue_code, race_no), of a day."""
+    races: dict[tuple[str, str], list[tuple[str, ...]]] = defaultdict(list)
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = csv.reader(f)
+        at = {name: i for i, name in enumerate(next(rows, []))}
+        venue, race, *read = (at[n] for n in ("venue_code", "race_no", *names))
+        for row in rows:
+            races[row[venue], row[race]].append(tuple(row[i] for i in read))
+    return races
+
+
 class Debuts:
     """The first ordinary races of every rider known from a race among their own class."""
 
@@ -40,14 +52,7 @@ class Debuts:
         ordinary: dict[str, list[date]] = defaultdict(list)
         for path in sorted((data_dir / "tables" / "entries").glob("*/*.csv")):
             day = date.fromisoformat(path.stem)
-            races: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
-            with path.open(encoding="utf-8", newline="") as f:
-                rows = csv.reader(f)
-                at = {name: i for i, name in enumerate(next(rows, []))}
-                names = ("venue_code", "race_no", "racer_id", "term", "finish_pos")
-                venue, race, *read = (at[n] for n in names)
-                for row in rows:
-                    races[row[venue], row[race]].append(tuple(row[i] for i in read))
+            races = by_race(path, ("racer_id", "term", "finish_pos"))
             for riders in races.values():
                 among_themselves = is_own([term for _, term, _ in riders])
                 for rider, _, place in riders:

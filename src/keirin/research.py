@@ -807,6 +807,7 @@ class LineRace:
     cars: tuple[int, ...] = ()  # car numbers
     starts: tuple[float, ...] = ()  # S counts on the race card
     backs: tuple[float, ...] = ()  # B counts on the race card
+    challenge: bool = False  # チャレンジ (A級3班)
 
 
 def load_line_races(data_dir: Path, start: date, end: date, model: predict.Model) -> list[LineRace]:
@@ -909,6 +910,7 @@ def _line_race(
         tuple(int(r["car_no"]) for r in riders),
         tuple(float(r.get("start") or 0) for r in riders),
         tuple(float(r.get("back") or 0) for r in riders),
+        predict.is_challenge(race_class),
     )
 
 
@@ -1263,6 +1265,8 @@ def within_rider(
 
 SEGMENTS = {
     "A級": lambda r: r.group == "A",
+    "A級1・2班": lambda r: r.group == "A" and not r.challenge,
+    "チャレンジ": lambda r: r.challenge,
     "S級7車": lambda r: r.group == "S" and len(r.pos) == 7,
     "S級9車": lambda r: r.group == "S" and len(r.pos) == 9,
     "決勝": lambda r: r.final,
