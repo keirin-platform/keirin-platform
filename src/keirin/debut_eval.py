@@ -17,13 +17,14 @@ from unicodedata import normalize
 
 import numpy as np
 
-from keirin import linkage, predict, strength, upper
+from keirin import linkage, predict, research, strength, upper
 from keirin.debut import RISE, SPAN
 from keirin.linkage import LinkedRace
 from keirin.predict import FEATURES, Race
 
 # Decided before the evaluation (docs/prediction.md)
 PRACTICAL = 0.02  # of the win log loss of the races with a new rider
+ABOVE_PRACTICAL = 0.03  # of the win rate of a new rider above the chance given to him
 COL = {name: i for i, name in enumerate(FEATURES)}
 VARIANTS = ("now", "shuffled", "raised")
 STARTS = ((0, 2), (3, 5), (6, 8), (9, 11))  # ordinary races so far
@@ -33,6 +34,7 @@ STARTS = ((0, 2), (3, 5), (6, 8), (9, 11))  # ordinary races so far
 class DebutRace:
     linked: LinkedRace
     lead_loss: dict[str, float] | None  # -log of the chance of the line that took the B
+    by_score: np.ndarray  # (riders, 3): chances from the race scores (競走得点) alone
 
 
 def with_rise(race: Race, rise: np.ndarray) -> Race:
@@ -90,12 +92,14 @@ def _score_block(train: list[Race], test: list[Race], min_races: int) -> list[De
         orders = {n: models[n].orders(packed[n]) for n in VARIANTS}
         leads = {n: models[n].leads(packed[n]) for n in VARIANTS}
         scored = linkage.linked_races(asked["raised"], packed["raised"], orders, leads["raised"])
+        alone = predict.fit(members, min_races=min_races, columns=("score", "no_score"))
         for i, race in enumerate(scored):
             took = race.lead_line
             loss = {n: -float(np.log(max(leads[n][i, took], 1e-12))) for n in VARIANTS} if (
                 took is not None
             ) else None  # fmt: skip
-            out.append(DebutRace(race, loss))
+            by_score = predict.race_probabilities(alone.params[group], today[i].x)
+            out.append(DebutRace(race, loss, by_score))
     return out
 
 
@@ -175,6 +179,68 @@ def by_rider_interval(races: list[LinkedRace], *, n_boot: int) -> dict[str, Any]
     return {"riders": len(table), "ci95": [round(float(low), 5), round(float(high), 5)]}
 
 
+def _ratio_ci(sums: np.ndarray, *, n_boot: int) -> list[float]:
+    """Of sums[:, 0] over sums[:, 1], the rows drawn again."""
+    rng = np.random.default_rng(0)
+    drawn = np.array(
+        [sums[rng.integers(0, len(sums), len(sums))].sum(axis=0) for _ in range(n_boot)]
+    )
+    return [round(float(v), 4) for v in np.quantile(drawn[:, 0] / drawn[:, 1], [0.025, 0.975])]
+
+
+def above_the_chance(races: list[DebutRace], *, n_boot: int) -> dict[str, Any]:
+    """How much more often the new riders win (and take the first three places) than the
+    prediction without the rise says, and than their race scores alone say."""
+    rows, days, riders = defaultdict(list), [], defaultdict(list)
+    for k, r in enumerate(races):
+        race = r.linked.scored.race
+        new = np.flatnonzero(race.rise > 0)
+        place = np.full(len(race.x), 9)
+        place[list(race.order[:3])] = 1, 2, 3
+        for name, said in (("now", r.linked.scored.probs["now"]), ("score", r.by_score)):
+            for measure, at, top in (("win", 0, 1), ("top3", 2, 3)):
+                off = (place <= top) - said[:, at]
+                rows[name, measure].append((off[new].sum(), len(new)))
+                rows[name, measure, "said"].append(said[new, at].sum())
+                if (name, measure) == ("now", "win"):
+                    for i in new:
+                        riders[race.riders[i]].append(off[i])
+        days.append((race.day.toordinal(), race.day.month == 7, k))
+    day = np.array(days)
+    early, july = day[:, 0] <= np.median(day[:, 0]), day[:, 1] == 1
+    out: dict[str, Any] = {"races": len(races), "starts": sum(len(v) for v in riders.values())}
+    for name in ("now", "score"):
+        out[name] = {}
+        for measure in ("win", "top3"):
+            sums = np.array(rows[name, measure], float)
+            mean = {k: sums[s].sum(axis=0) for k, s in (
+                ("all", early | True), ("early", early), ("late", ~early),
+                ("july", july), ("after_july", ~july),
+            )}  # fmt: skip
+            value = {k: round(float(a / n), 4) if n else None for k, (a, n) in mean.items()}
+            said = float(np.sum(rows[name, measure, "said"]) / out["starts"])
+            out[name][measure] = {
+                "said": round(said, 4),
+                "seen": round(said + value["all"], 4),
+                "above": value["all"],
+                "ci95": _ratio_ci(sums, n_boot=n_boot),
+                "halves": [value["early"], value["late"]],
+                "july": value["july"],
+                "after_july": value["after_july"],
+            }
+    each = np.array([(sum(v), len(v)) for v in riders.values()])
+    win = out["now"]["win"]
+    return {
+        **out,
+        "riders": len(each),
+        "win_ci95_by_rider": _ratio_ci(each, n_boot=n_boot),
+        "practical": ABOVE_PRACTICAL,
+        "decision": research.decide(tuple(win["ci95"]), tuple(win["halves"]), ABOVE_PRACTICAL)
+        if None not in win["halves"]
+        else "保留",
+    }
+
+
 def lead_change(races: list[DebutRace], *, n_boot: int) -> dict[str, Any]:
     """The log loss of who takes the B."""
     known = [r.lead_loss for r in races if r.lead_loss is not None]
@@ -213,6 +279,9 @@ def summarise(races: list[DebutRace], *, new_from: date | None, n_boot: int) -> 
         "decision": judge(compared["variants"]),
         "by_rider": by_rider_interval(some, n_boot=n_boot),
         "by_starts": by_starts(some, n_boot=n_boot),
+        "above_the_chance": above_the_chance(
+            [races[i] for i in np.flatnonzero(new)], n_boot=n_boot
+        ),
         "against_now": compared["variants"],
         "position_wins": {
             k: upper.position_wins([linked[i] for i in at], n_boot=n_boot)
