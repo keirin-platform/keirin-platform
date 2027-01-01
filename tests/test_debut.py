@@ -61,9 +61,10 @@ def test_nobody_is_raised_in_a_race_among_their_own_class(tmp_path):
     new, known = racer(1, 2, "129"), racer(2, 11, "90")
     day = DAY + timedelta(days=3)
     assert debuts.rises([new, known, known], day) == [RISE, 0, 0]
-    own = [racer(c, c, "129") for c in (1, 2, 3)]  # with two races, none and none
+    own = [racer(1, 2, "129"), racer(2, 3, "129"), racer(3, 4, "129")]  # car 3 in his first race
+    assert [debuts.rise(r["racer_id"], day) for r in own] == [RISE, RISE, 0]
     assert debuts.rises(own, day) == [0, 0, 0]
-    assert debuts.rises([{**r, "term": None} for r in own], day)[1:] == [RISE, RISE]
+    assert debuts.rises([{**r, "term": None} for r in own], day) == [RISE, RISE, 0]
 
 
 def test_the_prediction_raises_the_new_men(tmp_path):

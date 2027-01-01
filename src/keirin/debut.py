@@ -71,8 +71,9 @@ class Debuts:
         return RISE * (1 - self.ordinary(racer_id, day) / SPAN)
 
     def rises(self, riders: list[dict[str, Any]], day: date | None = None) -> list[float]:
-        """`rise` of every rider of a race; nothing in a race among their own class, where how
-        the class stands against the others does not matter."""
+        """`rise` of every rider of a race; nothing in a race among their own class. There
+        somebody in his very first race is not known to be new yet, and would be left behind
+        the rest of the class, who are."""
         if is_own([r.get("term") for r in riders]):
             return [0.0] * len(riders)
         return [self.rise(r.get("racer_id"), day) for r in riders]
