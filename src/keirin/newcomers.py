@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import csv
 import shutil
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date
@@ -18,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from keirin.debut import SPAN, Debuts, by_race, is_own
-from keirin.predict import group_of
+from keirin.predict import group_of, is_challenge
 from keirin.score import window_start
 from keirin.storage import TABLES, read_rows, table_path
 
@@ -78,8 +77,7 @@ class Newcomers:
 
 def _kind(race_class: str) -> str:
     """A, A3 (チャレンジ), S, L, or - for a race without a class."""
-    group = group_of(race_class) or "-"
-    return "A3" if group == "A" and "チ" in unicodedata.normalize("NFKC", race_class) else group
+    return "A3" if is_challenge(race_class) else group_of(race_class) or "-"
 
 
 def _filtered(source: Path, target: Path, dropped: set[tuple[str, str]]) -> None:

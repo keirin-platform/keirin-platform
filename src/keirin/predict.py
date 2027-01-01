@@ -139,6 +139,11 @@ def group_of(race_class: str | None) -> str | None:
     return first if first in ("S", "A", "L") else None
 
 
+def is_challenge(race_class: str | None) -> bool:
+    """A race of A級3班 (Ａ級チ予選, Ａ級チ決勝, ...)."""
+    return group_of(race_class) == "A" and "チ" in unicodedata.normalize("NFKC", race_class or "")
+
+
 def _num(value: Any) -> float | None:
     if value is None or value == "":
         return None
