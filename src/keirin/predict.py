@@ -43,6 +43,7 @@ from scipy.optimize import minimize
 from scipy.special import logsumexp
 
 from keirin import form, rating
+from keirin.debut import Debuts
 from keirin.lines import Formation, guess_formation
 from keirin.score import History, window_start
 from keirin.storage import is_scratched, read_rows, table_path
@@ -179,8 +180,8 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
 
     `riders` are race card rows (numbers or CSV strings); `by_car` maps a car number to
     its line_no / line_pos / line_size (and contested). Riders missing from it count as 単騎.
-    The rows may carry `adjustment` (score.py), `rating` (rating.py), `form` and `fell`
-    (form.py); 0 everywhere without.
+    The rows may carry `adjustment` (score.py), `rating` (rating.py), `rise` (debut.py, on top
+    of the rating), `form` and `fell` (form.py); 0 everywhere without.
     """
     col = {name: i for i, name in enumerate(FEATURES)}
     x = np.zeros((len(riders), K))
@@ -199,6 +200,7 @@ def feature_matrix(riders: list[dict[str, Any]], by_car: dict[int, dict[str, Any
     rated = [_num(r.get("rating")) for r in riders]
     lowest = min((v for v in rated if v is not None), default=0.0)
     strength = np.array([lowest if v is None else v for v in rated])
+    strength = strength + np.array([_num(r.get("rise")) or 0.0 for r in riders])
     if riders:
         x[:, col["adjust"]] = adjust - adjust.mean()
         x[:, col["rating"]] = strength - strength.mean()
@@ -479,6 +481,8 @@ class Race:
     lines: Lines | None = None
     lead: int | None = None  # row of the rider who took the B (残り半周の先頭)
     guessed: bool = False  # the formation was guessed from the regions
+    rise: np.ndarray | None = None  # in the rating of every rider (debut.py)
+    riders: tuple[str, ...] = ()  # racer_id by row
 
 
 @dataclass(frozen=True)
@@ -607,12 +611,13 @@ def load_races(
     *,
     history: History | None = None,
     ratings: dict[date, dict[str, float]] | None = None,
+    debuts: Debuts | None = None,
 ) -> list[Race]:
     """Collected races of start <= day < end with a full card and at least three placed.
 
     `history` fills the correction of the scores and `ratings` (Monday -> racer_id -> rating,
     from the races before that Monday) the ratings and the form in the meeting; the features
-    are 0 without them.
+    are 0 without them. `debuts` raises the ratings of the men who have just made their debut.
     """
     meetings = form.Meetings()
     out = []
@@ -673,14 +678,17 @@ def load_races(
                 by_car = _by_car(guess_formation([_guess_input(r) for r in riders]))
             order = tuple(i for _, _, i in placed[:3])
             took_back = [i for i, r in enumerate(riders) if "B" in (r.get("bh") or "")]
-            cards = []
-            for r in riders:
+            cards, rise = [], np.zeros(len(riders))
+            if debuts is not None and group != "L":
+                rise = np.array([debuts.rise(r["racer_id"], day) for r in riders])
+            for r, up in zip(riders, rise, strict=True):
                 so_far, fell = forms.get(key[0], {}).get(r["racer_id"], (0.0, 0.0))
                 cards.append(
                     {
                         **r,
                         "adjustment": _adjustment(history, r, day) if history else None,
                         "rating": rating_of.get(r["racer_id"]),
+                        "rise": up,
                         "form": so_far,
                         "fell": fell,
                     }
@@ -697,6 +705,8 @@ def load_races(
                     lines_of([int(r["car_no"]) for r in riders], by_car),
                     took_back[0] if len(took_back) == 1 else None,
                     guessed,
+                    rise,
+                    tuple(r["racer_id"] for r in riders),
                 )
             )
     return out
