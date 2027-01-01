@@ -27,6 +27,7 @@ from unicodedata import normalize
 import numpy as np
 
 from keirin import predict, rating, rating_eval
+from keirin.debut import Debuts
 from keirin.predict import CARD_AND_LINES, FEATURES, FORM, STRENGTHS, Race, Scored
 from keirin.research import bootstrap_ci, decide
 from keirin.score import History, window_start
@@ -70,25 +71,35 @@ def weekly_ratings(
     )
 
 
-def _load(data_dir: Path, start: date, end: date, ratings: list[Weekly]) -> list[list[Race]]:
+def _load(
+    data_dir: Path, start: date, end: date, ratings: list[Weekly], debuts: Debuts | None
+) -> list[list[Race]]:
     history = History.from_tables(data_dir, since=window_start(start))
     return [
-        predict.load_races(data_dir, start=start, end=end, history=history, ratings=weekly)
+        predict.load_races(
+            data_dir, start=start, end=end, history=history, ratings=weekly, debuts=debuts
+        )
         for weekly in ratings
     ]
 
 
 def load_races(
-    data_dir: Path, start: date, end: date, ratings: list[Weekly], *, jobs: int
+    data_dir: Path,
+    start: date,
+    end: date,
+    ratings: list[Weekly],
+    *,
+    jobs: int,
 ) -> list[list[Race]]:
-    """The races of start <= day < end, once per set of ratings (in the same order)."""
-    chunks = []
+    """The races of start <= day < end, once per set of ratings (in the same order), with the
+    ratings of the new men raised as the prediction does (debut.py)."""
+    chunks, debuts = [], Debuts.from_tables(data_dir)
     while start < end:
         following = min(start + timedelta(days=CHUNK_DAYS), end)
         mondays = (rating.monday(start), following)
         chunks.append(
             (start, following, [{m: v for m, v in w.items() if mondays[0] <= m < mondays[1]}
-                                for w in ratings])
+                                for w in ratings], debuts)
         )  # fmt: skip
         start = following
     if jobs == 1:

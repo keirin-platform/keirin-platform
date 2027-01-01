@@ -480,6 +480,11 @@ def _render_prediction(
         notes.append(
             f"得点のない選手（{cars(prediction.no_score)}）は、最も低い得点より3点低いとして計算しています。"
         )
+    if prediction.new:
+        notes.append(
+            f"デビューしたばかりの新人（{cars(list(prediction.new))}）は、新人どうしの成績では強さが"
+            "低く出るので、レーティングを上げて計算しています。"
+        )
     if collected:
         notes.append("この日のレースも学習に入っているので、参考値です。")
     st.caption(" ".join(notes))

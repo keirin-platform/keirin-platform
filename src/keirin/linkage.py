@@ -27,6 +27,7 @@ from scipy.optimize import minimize
 from scipy.special import logsumexp
 
 from keirin import predict, research, strength
+from keirin.debut import Debuts
 from keirin.predict import FEATURES, KC, L2, K, LineChances, Lines, Model, Race, Scored
 from keirin.score import History
 
@@ -388,11 +389,12 @@ def fit_recent(
     start = predict.recent_start(data_dir, days)
     if start is None:
         return fit_model([])
+    debuts = Debuts.from_tables(data_dir)
     races, ratings = predict.load_rated_races(
-        data_dir, start, start + timedelta(days=days), history
+        data_dir, start, start + timedelta(days=days), history, debuts
     )
     model = fit_model(races)
-    model.ratings = ratings
+    model.ratings, model.debuts = ratings, debuts
     return model
 
 
