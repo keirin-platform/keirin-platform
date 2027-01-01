@@ -28,6 +28,7 @@ import numpy as np
 
 from keirin import predict, rating, rating_eval
 from keirin.debut import Debuts
+from keirin.newcomers import Newcomers
 from keirin.predict import CARD_AND_LINES, FEATURES, FORM, STRENGTHS, Race, Scored
 from keirin.research import bootstrap_ci, decide
 from keirin.score import History, window_start
@@ -282,6 +283,7 @@ def form_summary(
     first, end = test[0] - timedelta(days=days), test[1] + timedelta(days=1)
     ratings, _ = weekly_ratings(data_dir, first, end, jobs=jobs, average=False)
     [races] = load_races(data_dir, first, end, [ratings], jobs=jobs)
+    new = Newcomers.from_tables(data_dir)
     out = {}
     for name, groups in (("men", ("A", "S")), ("girls", ("L",))):
         scored = predict.walk_forward(
@@ -292,14 +294,18 @@ def form_summary(
             continue
         segments = form_segments([s.race for s in scored])
         compared = predict.compare(scored, new_from=new_from, segments=segments, n_boot=n_boot)
+        settled = [s for s in scored if not new.among(s.race.riders, s.race.day)]
         out[name] = {
             "races": compared["races"],
             "decision": judge(compared["variants"], "form", PRACTICAL["form"], None),
             "variants": compared["variants"],
             "calibration": compared["calibration"],
-            "effect": {
-                label: form_effect([s for s in scored if s.race.group in part], n_boot=n_boot)
-                for label, part in {"all": groups, **{g: (g,) for g in groups}}.items()
+            **{
+                key: {
+                    label: form_effect([s for s in part if s.race.group in members], n_boot=n_boot)
+                    for label, members in {"all": groups, **{g: (g,) for g in groups}}.items()
+                }
+                for key, part in (("effect", scored), ("effect_without_new_riders", settled))
             },
         }
     if not out:

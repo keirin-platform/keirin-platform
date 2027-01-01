@@ -25,6 +25,7 @@ from keirin import (
     hatena,
     lines,
     linkage,
+    newcomers,
     notify,
     predict,
     rating,
@@ -344,6 +345,11 @@ def cmd_predict_debut(args: argparse.Namespace) -> int:
         **summary,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_drop_new_riders(args: argparse.Namespace) -> int:
+    print(json.dumps(newcomers.write_without(args.data_dir, args.out), indent=2))
     return 0
 
 
@@ -771,6 +777,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_predict_debut)
+
+    p = sub.add_parser(
+        "drop-new-riders",
+        help="copy the tables without the races of men who have just made their debut",
+    )
+    p.add_argument("--out", type=Path, required=True, help="a new directory outside this repo")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_drop_new_riders)
 
     p = sub.add_parser(
         "front-model",

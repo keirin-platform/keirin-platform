@@ -480,6 +480,15 @@ def write_day(data_dir, day, races, formations=()):
                 writer.writerow({"date": day.isoformat(), **row})
 
 
+def write_debut_of(data_dir, racer_id: str, day: date) -> None:
+    """A race of `day` among the class of the rider, and one of the others long before it."""
+    fields = [{"racer_id": r, "term": "129"} for r in (racer_id, "900001", "900002")]
+    own = [full_card(car, 70.0, car, **f) for car, f in enumerate(fields, start=1)]
+    others = [full_card(car, 85.0, car, racer_id=f"80000{car}") for car in (1, 2, 3)]
+    write_day(data_dir, day - timedelta(days=61), {("11", 1): ("Ａ級一般", others)})
+    write_day(data_dir, day, {("11", 1): ("Ａ級男ア予", own)})
+
+
 def test_load_races_from_tables(tmp_path):
     day = date(2026, 9, 1)
     races = {

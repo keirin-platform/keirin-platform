@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import pytest
-from test_predict import COL, dated, full_card, matrix, params, simulate, write_day
+from test_predict import COL, dated, full_card, matrix, params, simulate, write_day, write_debut_of
 
 from keirin import cli, predict, storage, strength
 from keirin.predict import Race
@@ -190,6 +190,7 @@ def write_meetings(data_dir, meetings: int, seed: int = 0) -> None:
 
 def test_predict_form_command(tmp_path, capsys):
     write_meetings(tmp_path, meetings=20)
+    write_debut_of(tmp_path, "000001", FIRST - timedelta(days=30))
     day = [(FIRST + timedelta(days=d)).isoformat() for d in range(40)]
     argv = ["predict-form", "--date", day[24], "--to", day[39], "--days", "24", "--step", "8",
             "--min-races", "50", "--boot", "100", "--jobs", "2",
@@ -207,6 +208,10 @@ def test_predict_form_command(tmp_path, capsys):
     effect = men["effect"]["all"]["later_days"]
     assert effect["races"] == 80 and men["effect"]["S"] == {}
     assert effect["win"]["decision"] == "正の効果" and effect["win"]["difference"] > 0.1
+    # one race a day has the rider whose score still counts his race of January
+    settled = men["effect_without_new_riders"]
+    assert settled["all"]["later_days"]["races"] == settled["A"]["later_days"]["races"] == 72
+    assert settled["all"]["later_days"]["win"]["decision"] == "正の効果" and settled["S"] == {}
 
 
 def test_form_effect_compares_the_two_ends_of_the_race():
