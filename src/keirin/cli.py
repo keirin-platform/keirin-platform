@@ -18,6 +18,7 @@ import httpx
 from keirin import (
     analysis,
     car1,
+    career,
     debut,
     debut_eval,
     front,
@@ -350,6 +351,36 @@ def cmd_predict_debut(args: argparse.Namespace) -> int:
 
 def cmd_drop_new_riders(args: argparse.Namespace) -> int:
     print(json.dumps(newcomers.write_without(args.data_dir, args.out), indent=2))
+    return 0
+
+
+def _period(text: str) -> tuple[date, date]:
+    first, last = (date.fromisoformat(part) for part in text.split(":"))
+    return first, last
+
+
+def cmd_young_leaders(args: argparse.Namespace) -> int:
+    asked = len(args.period)
+    try:
+        read = career.load_periods(
+            args.data_dir,
+            [*args.period, *([args.found] if args.found else [])],
+            days=args.days,
+            min_races=args.min_races,
+            jobs=args.jobs,
+        )
+    except career.TooFewRaces as e:
+        log.error("%s", e)
+        return 1
+    leads, about = [r[0] for r in read], [r[1] for r in read]
+    result = {
+        "periods": about[:asked],
+        **({"found_in": about[asked]} if args.found else {}),
+        **career.career_summary(
+            leads[:asked], leads[asked] if args.found else None, n_boot=args.boot
+        ),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -785,6 +816,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, required=True, help="a new directory outside this repo")
     p.add_argument("--data-dir", type=Path, default=Path("."))
     p.set_defaults(func=cmd_drop_new_riders)
+
+    p = sub.add_parser(
+        "young-leaders",
+        help="lines led by a man in his first two years: who wins, he or the second "
+        "(keirin-research, JSON)",
+    )
+    p.add_argument(
+        "--period", type=_period, action="append", required=True, metavar="FROM:TO",
+        help="days to measure on, both included; repeat it for the halves to compare",
+    )  # fmt: skip
+    p.add_argument(
+        "--found", type=_period, metavar="FROM:TO",
+        help="the days the difference was found in, added for its size only",
+    )  # fmt: skip
+    p.add_argument("--days", type=int, default=224, help="fit on this many days before")
+    p.add_argument("--jobs", type=int, default=4, help="processes at a time")
+    p.add_argument("--min-races", type=int, default=predict.MIN_RACES, help="per group")
+    p.add_argument("--boot", type=int, default=2000, help="bootstrap resamples")
+    p.add_argument("--data-dir", type=Path, default=Path("."))
+    p.set_defaults(func=cmd_young_leaders)
 
     p = sub.add_parser(
         "front-model",

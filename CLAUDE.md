@@ -192,6 +192,7 @@ uv run keirin predict-linkage --date 2025-12-22 --to 2026-12-23 --new-from 2026-
 uv run keirin predict-upper --date 2025-12-22 --to 2026-12-23 --new-from 2026-11-16 --jobs 8 --data-dir ../keirin-data  # 決勝・特選・選抜で位置の見方を変えること、決勝のつながりを弱めることを比べる（JSON、約5分。OMP_NUM_THREADS=1 を付ける。docs/prediction.md）
 uv run keirin predict-debut --date 2025-12-22 --to 2026-12-23 --new-from 2026-11-16 --jobs 8 --data-dir ../keirin-data  # デビューしたばかりの新人のレーティングを上げることを比べる（JSON、約4分。OMP_NUM_THREADS=1 を付ける。docs/prediction.md）
 uv run keirin drop-new-riders --data-dir ../keirin-data --out <空のディレクトリ>   # デビューしたばかりの新人（男子）のいるレースを除いた表の写し。検証のコマンドを --data-dir で写しに向けて、新人の影響を見る（約12秒。収集データなのでリポジトリの外に置き、終わったら消す。docs/new-riders-check.md）
+uv run keirin young-leaders --period 2025-06-12:2025-08-23 --period 2026-11-16:2026-12-23 --found 2025-08-24:2026-11-15 --jobs 8 --data-dir ../keirin-data  # デビュー2年以内の選手が先頭のラインで、先頭と番手のどちらが勝つか（keirin-research の CAND-038、JSON、約30秒。OMP_NUM_THREADS=1 を付ける。docs/new-riders-check.md）
 uv run keirin front-model --to 2025-12-21 --check-from 2025-12-22 --check-to 2026-12-23 --data-dir ../keirin-data  # S（前受け）の取りやすさを、開催ごとに取った S の数から学習して確かめる（JSON、約10秒。docs/prediction.md）
 uv run keirin line-linkage --date 2026-10-05 --to 2026-10-30 --data-dir ../keirin-data   # ラインの連動の検証（keirin-research の LAW-001、JSON）
 uv run keirin car-order --date 2025-08-24 --to 2026-10-30 --data-dir ../keirin-data      # 車番の配置と1番車の効果（keirin-research の RULE-004・005、CAND-031、JSON）
@@ -228,6 +229,7 @@ src/keirin/
   debut.py          デビューしたばかりの新人（男子）の見分け方と、レーティングの上げ幅。docs/prediction.md
   debut_eval.py     その評価（新人のいるレース、走数ごと、上げ幅をほかの選手に付けた場合）。集計値だけを JSON で出す。docs/prediction.md
   newcomers.py      得点が実力を表していない新人（男子）のいるレースの見分け方と、そのレースを除いた表の写し。docs/new-riders-check.md
+  career.py         キャリアの浅い先頭（デビュー2年以内）の検証（期別からのキャリア、先頭と番手の1着率の差、判定）。集計値だけを JSON で出す。docs/new-riders-check.md
   research.py       keirin-research の検証（ラインの連動、車番の配置と1番車の効果、追走の千切れ、ラインの位置・人数・競り・地区、前受けの見込み）。集計値だけを JSON で出す
   weather.py        雨・強風の検証（苦手な選手がいるか、先行の有利不利、堅さ）。集計値だけを JSON で出す。docs/weather.md
   car1.py           1番車の位置そのものの有利の検証（出走表の要因をそろえた回帰と順位ロジット、同じ選手の中の比較）。集計値だけを JSON で出す。docs/car1.md
@@ -383,6 +385,12 @@ infra/blog-repo/    ブログリポジトリ（keirin-blog）に置くファイ�
     そのほかの先頭では A級1・2班でも番手のほうが勝つ（+4.7）。分け方は結果を見てから決めたので、法則にはせず、確かめ直す。
   - 検証のコマンドを変えずに、除いた表の写し（`keirin drop-new-riders`）に向けて回す形にした。`keirin line-positions` には、A級1・2班とチャレンジの層を足した。
   - keirin-research の LAW-005 を、新人を除いた値と級班の内訳に書き直し、キャリアの浅い先頭は CAND-038（保留）にした（オーナーが下書きを承認。keirin-research#14）。
+- 2027-01-02 **キャリアの浅い先頭を、発見に使っていないレースで確かめた**（オーナーが設計を了承。CAND-038）。結果は [docs/new-riders-check.md](docs/new-riders-check.md)。
+  - 先頭がバックを取ったラインの1着率の差（番手 − 先頭）は、デビュー2年以内の先頭で チャレンジ −37.6・A級1・2班 −20.3 ポイント（先頭が勝つ）、A級1・2班のそのほかの先頭で +4.6（番手が勝つ）。測る前に決めた「法則にする」条件を満たした。S級は先頭が 15人だけで決められない。
+  - LAW-005 の「A級1・2班は差がない」は、向きの違う2つを混ぜた値だった。浅い先頭は得点の見込みよりずっと多く勝つ（2年目で チャレンジ +13.9、A級1・2班 +20.5 ポイント）。
+  - 後付け: 差が大きいのはデビューから15か月ほどまでで、そのあと縮む（A級1・2班 −31.9 → −8.6）。
+  - **予想には足さない**。先に試作して、いまのモデル（レーティング、年齢、B の回数など）がもう正しく見ていると分かったため（チャレンジの1年目の先頭: 実際 52.4%、見込み 52.0%。docs/prediction.md の「試したこと」）。
+    「チャレンジの先頭を低く見ている理由がこれかもしれない」という見立ては外れだった。
 - 2026-10-04 1回あたりの収集日数を10日から15日に増やした（オーナー判断）。JSJ002 で1日のリクエストが減ったので、1回あたりのアクセス量は以前と同じくらい。backfill は11月上旬から10/24ごろに前倒し。
 - 2026-10-04 出走表の取得を JSJ002（開催ごとに1回）に切り替えた（オーナー承認）。サイトへのアクセスが約4割減る。GitHub 調査で知り、自分たちで確かめた。
   並び（ライン）の収集は、ほかの投票サイトからも取れるので急がない（オーナー判断）。
@@ -525,7 +533,9 @@ infra/blog-repo/    ブログリポジトリ（keirin-blog）に置くファイ�
 - [x] keirin-research への登録（2027-01-02、オーナーが下書きを承認。keirin-research#13）: RULE-010（新人は同期だけのレースを走ってから7月に合流する）、LAW-016（新人は競走得点から見えるよりずっと勝つ）。FIELD-005・CAND-019 とスキル2つに参照を足した
 - [x] これまでの検証に、新人がどのくらい効いていたかを見た（2027-01-02。[docs/new-riders-check.md](docs/new-riders-check.md)）。動いたのは LAW-005（A級は先頭）だけ
 - [x] keirin-research の書き直し（2027-01-02、オーナーが下書きを承認。keirin-research#14）: LAW-005（A級で先頭が有利なのはチャレンジ。A級1・2班は差がない）、CAND-038（先頭がデビューから2年ほどまでの選手のとき、先頭が勝つ。保留）
-- [ ] キャリアの浅い先頭（デビューから2年ほどまで。keirin-research の CAND-038）を、発見に使っていないレース（2025-06-12〜08-23 と 2026-11-16〜12-23）で確かめる。設計は [docs/new-riders-check.md](docs/new-riders-check.md)。予想には足さない（2027-01-02 の試作で、いまのモデルがもう正しく見ていると分かった。docs/prediction.md の「試したこと」）
+- [x] キャリアの浅い先頭（デビュー2年以内。keirin-research の CAND-038）を、発見に使っていないレースで確かめた（2027-01-02。[docs/new-riders-check.md](docs/new-riders-check.md)）。法則にする条件を満たした
+- [ ] keirin-research への登録（下書きをオーナーに見せてから）: CAND-038 を法則にし、LAW-005 の「A級1・2班は差がない」を書き直す
+- [ ] キャリアの浅い先頭の残り: S級と、差が縮む時期（デビューから15か月ほど。後付け）を、2027年のデータで確かめる
 - [ ] 2027-08 ごろ: 2027年7月にデビューした新人で、`keirin predict-debut` を同じ基準で回す。上げ幅（2.0）と長さ（12 走。9〜11 走ではまだ低く見ていた）も見直す
 - [ ] 予想の改良: チャレンジ（A3）で先頭の1着をまだ低く見ている（+0.019）。残りは新人のいないレースの、見込みの低い先頭に多い。A3 を分けても、印を足しても（2027-01-01）、先頭のキャリアを足しても（2027-01-02）良くならない。2025年後半の試作ではずれそのものが見えないので、2027年のデータで測り直してから考える
 - [x] ラインの位置・人数・競り・地区の検証（docs/line-positions.md）: オーナーが設計を了承し（2026-11-17）、実データで `keirin line-positions` を回して結果と結論を docs に書いた
