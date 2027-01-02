@@ -40,6 +40,7 @@ templates/article.md          記事の雛形（公開ルールつき）
 |---|---|---|
 | 2027-01-01 | [1着と2着が同じラインになるのは56%。男子2万5千レースで数えた](https://keirin-platform.hatenablog.com/entry/2027/01/01/184236) | `articles/same-line-finish/` |
 | 2027-01-02 | [1番車は本当に有利か。男子4万6千レースで確かめると、差はほぼ消えた](https://keirin-platform.hatenablog.com/entry/2027/01/02/020500) | `articles/car-one/` |
+| 2027-01-03 | [デビュー2年目までの先頭は、競走得点の見た目より強い。男子A級2万6千レースで数えた](https://keirin-platform.hatenablog.com/entry/2027/01/03/032457) | `articles/young-leaders/` |
 
 ## 書き方
 - 最後は「まとめ」で結論を書いて終える。「理由は分からない」で終わる節を最後に置かない（2027-01-01、オーナーの指摘）。
